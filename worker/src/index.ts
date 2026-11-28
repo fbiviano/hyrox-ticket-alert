@@ -7747,6 +7747,14 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
       ["Can I buy HYROX tickets second-hand?", "Be careful. HYROX tickets are personal and transfers go through the official ticketing provider, where offered. Facebook groups and unofficial resellers are where most ticket scams happen; never pay a stranger up front."],
       ["How fast do I need to be?", "Popular races and categories (Doubles, Pro) can sell out in minutes at launch and returned spots often go within the hour. An alert the moment a spot appears is the difference."],
     ];
+    // The page's visitors want one sold-out race: list the ones we see sold out, each linked to its page.
+    const { results: soldRows } = await env.DB.prepare(
+      `SELECT event_name, SUM(last_status = 'sold_out') AS sold, COUNT(*) AS n FROM community_tickets
+       WHERE (event_date IS NULL OR event_date >= ? OR ${raceRunningSql("shop_url")}) GROUP BY event_name HAVING sold > 0 ORDER BY sold DESC, event_name LIMIT 30`
+    )
+      .bind(todayIso())
+      .all<any>();
+    const soldNow = (soldRows || []).filter((r: any) => raceHref(r.event_name)).slice(0, 12);
     const body = `<div class="hero"><h1>${escapeHtml(title)}</h1><p class="hero-sub">Sold out is not the end. Here is how returned spots work and how to catch one.</p></div>
     <div class="card">
       <h2>Why sold-out HYROX tickets come back</h2>
@@ -7762,6 +7770,13 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
       <h2>What to avoid</h2>
       <p>Paying strangers in Facebook groups or chats is how most people lose money. Only use the official shop and, where offered, its official transfer feature.</p>
     </div>
+    ${
+      soldNow.length
+        ? `<div class="card"><h2>Sold out right now</h2><p class="hint">Races where athletes are watching sold-out tickets on RoxRaceAlerts. Open a race to set your alert.</p><ul class="status-list">${soldNow
+            .map((r: any) => `<li><span><a href="${raceHref(r.event_name)}">${escapeHtml(shortRaceName(r.event_name).name)} tickets</a></span><span><span class="event-badge off">${r.sold} of ${r.n} sold out</span></span></li>`)
+            .join("")}</ul></div>`
+        : ""
+    }
     <div class="card faq"><h2>Questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
     ${ARTICLE_CTA}${otherGuides(slug)}`;
     return page(`${title} | RoxRaceAlerts`, `${nav}${body}`, {}, false, articleSeo(env, `/guides/${slug}`, title, description, faq));
