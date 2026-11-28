@@ -358,7 +358,7 @@ async function sendWhatsAppReply(env: Env, to: string, text: string): Promise<bo
 /** Email every verified subscriber watching this exact (event_name, ticket_name). */
 async function notifySubscribers(env: Env, eventName: string, ticketName: string, link: string): Promise<number> {
   const { results } = await env.DB.prepare(
-    `SELECT s.email, s.unsubscribe_token, s.whatsapp_phone, s.telegram_chat_id, ${hasTicketPrioritySql("s.id", "sub.event_name")} AS has_priority
+    `SELECT s.email, s.unsubscribe_token, s.whatsapp_phone, s.telegram_chat_id, sub.id AS sub_id, ${hasTicketPrioritySql("s.id", "sub.event_name")} AS has_priority
      FROM subscribers s
      JOIN subscriptions sub ON sub.subscriber_id = s.id
      WHERE s.verified = 1 AND sub.event_name = ? AND sub.ticket_name = ? AND sub.purchased_at IS NULL`
@@ -375,7 +375,7 @@ async function notifySubscribers(env: Env, eventName: string, ticketName: string
  * everyone else after the Priority delay - see "Priority alerts". */
 async function notifyTicketReturned(env: Env, ct: any): Promise<void> {
   const { results } = await env.DB.prepare(
-    `SELECT s.email, s.unsubscribe_token, s.whatsapp_phone, s.telegram_chat_id, ${hasTicketPrioritySql("s.id", "sub.event_name")} AS has_priority
+    `SELECT s.email, s.unsubscribe_token, s.whatsapp_phone, s.telegram_chat_id, sub.id AS sub_id, ${hasTicketPrioritySql("s.id", "sub.event_name")} AS has_priority
      FROM subscribers s JOIN subscriptions sub ON sub.subscriber_id = s.id
      WHERE s.verified = 1 AND sub.event_name = ? AND sub.ticket_name = ? AND sub.purchased_at IS NULL`
   )
@@ -402,7 +402,7 @@ async function sendDueFreeTicketAlerts(env: Env): Promise<void> {
     const claim = await env.DB.prepare("UPDATE community_tickets SET free_alert_after = NULL WHERE id = ? AND free_alert_after IS NOT NULL").bind(ct.id).run();
     if (!claim.meta.changes) continue;
     const { results: rows } = await env.DB.prepare(
-      `SELECT s.email, s.unsubscribe_token, s.whatsapp_phone, s.telegram_chat_id
+      `SELECT s.email, s.unsubscribe_token, s.whatsapp_phone, s.telegram_chat_id, sub.id AS sub_id
        FROM subscribers s JOIN subscriptions sub ON sub.subscriber_id = s.id
        WHERE s.verified = 1 AND sub.event_name = ? AND sub.ticket_name = ? AND sub.purchased_at IS NULL
          AND sub.created_at <= ? AND NOT ${hasTicketPrioritySql("s.id", "sub.event_name")}`
@@ -419,6 +419,11 @@ async function sendTicketAlert(env: Env, row: any, eventName: string, ticketName
   const myAlertsLink = `${env.SITE_URL}/my-alerts?token=${row.unsubscribe_token}`;
   const up = upsellMinutes === null ? { html: "", text: "" } : priorityUpsell(env, row.unsubscribe_token, upsellMinutes);
   const unsubLink = `${env.SITE_URL}/unsubscribe?token=${row.unsubscribe_token}`;
+  // One tap to say "I got it": stops further alerts for that ticket and tells us the alert worked
+  // (after the first month only 2 of 42 buyers had pressed "I bought this" on My alerts).
+  const gotLink = row.sub_id ? `${env.SITE_URL}/got-ticket?token=${row.unsubscribe_token}&id=${row.sub_id}` : "";
+  const gotHtml = gotLink ? `<p>Got your ticket? <a href="${gotLink}">Tell us</a> and we stop alerting you for it.</p>` : "";
+  const gotText = gotLink ? `\n\nGot your ticket? Tell us and we stop alerting you for it: ${gotLink}` : "";
   if (row.whatsapp_phone) await sendWhatsAppAlert(env, row.whatsapp_phone, eventName, `${ticketName} is now available.`, link);
   await sendTelegramAlert(env, row.telegram_chat_id, eventName, `${ticketName} is now available.`, link);
   try {
@@ -426,8 +431,8 @@ async function sendTicketAlert(env: Env, row: any, eventName: string, ticketName
       env,
       row.email,
       `Ticket available: ${ticketName}`,
-      `<p><b>${escapeHtml(eventName)}</b><br>${escapeHtml(ticketName)} is now available.</p><p><a href="${link}">${link}</a></p>${up.html}${IG_FOLLOW_HTML}<p><small><a href="${myAlertsLink}">Manage my alerts</a> &middot; <a href="${unsubLink}">Unsubscribe from everything</a></small></p>`,
-      `${eventName}\n${ticketName} is now available.\n${link}${up.text}${IG_FOLLOW_TEXT}\n\nManage my alerts: ${myAlertsLink}\nUnsubscribe from everything: ${unsubLink}`
+      `<p><b>${escapeHtml(eventName)}</b><br>${escapeHtml(ticketName)} is now available.</p><p><a href="${link}">${link}</a></p>${gotHtml}${up.html}${IG_FOLLOW_HTML}<p><small><a href="${myAlertsLink}">Manage my alerts</a> &middot; <a href="${unsubLink}">Unsubscribe from everything</a></small></p>`,
+      `${eventName}\n${ticketName} is now available.\n${link}${gotText}${up.text}${IG_FOLLOW_TEXT}\n\nManage my alerts: ${myAlertsLink}\nUnsubscribe from everything: ${unsubLink}`
     );
     await notifyAdminTelegram(env, row.email, `🎟️ ${eventName}\n${ticketName} is now available.\n${link}`);
     return true;
@@ -3122,6 +3127,32 @@ async function stripeSignatureOk(secret: string, raw: string, header: string | n
   return sigs.some((sig) => sameSecret(sig, hex));
 }
 
+/** "Priority is on" email right after a payment, with the one step most buyers skipped: linking
+ * WhatsApp (first month: 21 buyers asked for WhatsApp, 10 linked it). Never fails the webhook. */
+async function sendPriorityReceipt(env: Env, subscriberId: number, what: string): Promise<void> {
+  try {
+    const s = await env.DB.prepare("SELECT * FROM subscribers WHERE id = ?").bind(subscriberId).first<any>();
+    if (!s) return;
+    const myAlerts = `${env.SITE_URL}/my-alerts?token=${s.unsubscribe_token}`;
+    const wa = !s.whatsapp_phone && whatsappLinkingOpen(env, s);
+    await sendEmail(
+      env,
+      s.email,
+      wa ? "Priority is on - one step left for WhatsApp" : "Priority is on",
+      `<p><b>Payment received - Priority is on for ${escapeHtml(what)}.</b> You're alerted before everyone else.</p>${
+        wa
+          ? `<p><b>One step left: WhatsApp.</b> Your alerts come by email until you link it. Open My alerts, tap "Get alerts on WhatsApp" and press Send - it takes ten seconds.</p><p><a href="${myAlerts}">Switch on WhatsApp alerts</a></p>`
+          : `<p><a href="${myAlerts}">See my alerts</a></p>`
+      }<p><small>Priority speeds up your alerts; it doesn't reserve a ticket. Questions: ${SUPPORT_EMAIL}</small></p>`,
+      `Payment received - Priority is on for ${what}. You're alerted before everyone else.\n\n${
+        wa ? `One step left: WhatsApp. Your alerts come by email until you link it. Open My alerts, tap "Get alerts on WhatsApp" and press Send:\n${myAlerts}` : `My alerts: ${myAlerts}`
+      }\n\nPriority speeds up your alerts; it doesn't reserve a ticket. Questions: ${SUPPORT_EMAIL}`
+    );
+  } catch (e) {
+    console.error("Priority receipt email failed:", e);
+  }
+}
+
 async function handleStripeWebhook(req: Request, env: Env): Promise<Response> {
   if (!env.STRIPE_WEBHOOK_SECRET) return new Response("Not configured", { status: 503 });
   const raw = await req.text();
@@ -3164,6 +3195,7 @@ async function handleStripeWebhook(req: Request, env: Env): Promise<Response> {
     )
       .bind(holder.id, eventName, String(session.id), Number(session.amount_total) || 0, String(session.currency || ""), evt.livemode ? 1 : 0, wantsWhatsApp)
       .run();
+    if (res.meta.changes) await sendPriorityReceipt(env, holder.id, shortRaceName(eventName).name);
     if (res.meta.changes && env.TELEGRAM_CHAT_ID) {
       await sendTelegramTo(env, env.TELEGRAM_CHAT_ID, `💰 Ticket Priority bought: ${eventName} by ${holder.email}${wantsWhatsApp ? " · wants WhatsApp" : ""}${evt.livemode ? "" : " (test mode)"}`, "reply");
     }
@@ -3183,6 +3215,7 @@ async function handleStripeWebhook(req: Request, env: Env): Promise<Response> {
     )
       .bind(holder.id, String(session.metadata?.season || SEASON_LABEL), SEASON_VALID_UNTIL, String(session.id), Number(session.amount_total) || 0, String(session.currency || ""), evt.livemode ? 1 : 0, wantsWhatsApp)
       .run();
+    if (res.meta.changes) await sendPriorityReceipt(env, holder.id, "every race you watch this season");
     if (res.meta.changes && env.TELEGRAM_CHAT_ID) {
       await sendTelegramTo(env, env.TELEGRAM_CHAT_ID, `💰 Season Priority bought by ${holder.email}${wantsWhatsApp ? " · wants WhatsApp" : ""}${evt.livemode ? "" : " (test mode)"}`, "reply");
     }
@@ -3206,6 +3239,7 @@ async function handleStripeWebhook(req: Request, env: Env): Promise<Response> {
   )
     .bind(sub.id, eventUrl, race.event_title, String(session.id), Number(session.amount_total) || 0, String(session.currency || ""), evt.livemode ? 1 : 0, wantsWhatsApp)
     .run();
+  if (res.meta.changes) await sendPriorityReceipt(env, sub.id, raceNameParts(race.event_title).name);
   if (res.meta.changes && env.TELEGRAM_CHAT_ID) {
     await sendTelegramTo(env, env.TELEGRAM_CHAT_ID, `💰 Race Priority bought: ${race.event_title} by ${sub.email}${wantsWhatsApp ? " · wants WhatsApp" : ""}${evt.livemode ? "" : " (test mode)"}`, "reply");
   }
@@ -3314,13 +3348,23 @@ interface SubscriberLookup {
  * verify_token stays set until they click a link in that email (handleVerify), which
  * is what referrals count, so fake addresses can't earn a friend reward. Returns a Response directly if the
  * email was missing/invalid, so callers can just `return` it. */
+/** Slips of the finger that can only be mistakes (".con" is not a real ending): someone paid for a
+ * Season pass on "...@outlook.con" on 2026-11-17, got nothing, and paid again with the right address. */
+function fixEmailTypos(email: string): string {
+  return email
+    .replace(/\.(con|cmo|ocm|vom|xom|comm|coom|c0m)$/, ".com")
+    .replace(/@(gmial|gmai|gnail|gamil|gmali|gmaill)\./, "@gmail.")
+    .replace(/@(hotmial|hotmai|hotnail)\./, "@hotmail.")
+    .replace(/@(outlok|outloo|outlokk)\./, "@outlook.");
+}
+
 async function getOrCreateSubscriber(req: Request, env: Env, form: FormData): Promise<SubscriberLookup | Response> {
   let subscriber = await getSessionSubscriber(req, env);
   let needsVerification = false;
   let verifyToken = "";
 
   if (!subscriber) {
-    const email = String(form.get("email") || "").trim().toLowerCase();
+    const email = fixEmailTypos(String(form.get("email") || "").trim().toLowerCase());
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return page("Invalid email", `<div class="card"><p>That doesn't look like a valid email address. <a href="/">Go back</a></p></div>`);
     }
@@ -4782,6 +4826,51 @@ async function handleMarkPurchased(req: Request, env: Env): Promise<Response> {
     status: 303,
     headers: { Location: `${env.SITE_URL}/my-alerts`, "Set-Cookie": sessionCookieHeader(token) },
   });
+}
+
+/** "Got your ticket? Tell us" from an alert email. Opening the link only asks (mail scanners open
+ * links on their own); the button marks the ticket as bought, which stops its alerts, and tells the admin. */
+async function handleGotTicket(req: Request, env: Env): Promise<Response> {
+  const url = new URL(req.url);
+  const form = req.method === "POST" ? await req.formData() : null;
+  const token = String((form ? form.get("token") : url.searchParams.get("token")) || "");
+  const subId = Number((form ? form.get("id") : url.searchParams.get("id")) || 0);
+  const s = token ? await env.DB.prepare("SELECT id, email, unsubscribe_token FROM subscribers WHERE unsubscribe_token = ?").bind(token).first<any>() : null;
+  const sub = s && subId ? await env.DB.prepare("SELECT id, event_name, ticket_name, purchased_at FROM subscriptions WHERE id = ? AND subscriber_id = ?").bind(subId, s.id).first<any>() : null;
+  if (!s || !sub) return page("Not found", `<div class="card"><p>This link no longer works. <a href="/my-alerts">My alerts</a></p></div>`);
+  const what = `${escapeHtml(shortRaceName(sub.event_name).name)} - ${escapeHtml(sub.ticket_name)}`;
+  if (!form) {
+    return page(
+      "Got your ticket?",
+      `<div class="card">
+        <h2>Did you get your ticket?</h2>
+        <p>${what}</p>
+        <form method="POST" action="/got-ticket"><input type="hidden" name="token" value="${escapeHtml(token)}"><input type="hidden" name="id" value="${sub.id}"><button type="submit">Yes, I got it</button></form>
+        <p><a href="/my-alerts?token=${encodeURIComponent(token)}">Not yet - keep my alert on</a></p>
+      </div>`
+    );
+  }
+  if (!sub.purchased_at) {
+    await env.DB.prepare("UPDATE subscriptions SET purchased_at = datetime('now') WHERE id = ? AND subscriber_id = ?").bind(sub.id, s.id).run();
+    const paid = await ownsTicketPriority(env, s.id, sub.event_name);
+    await pingAdmin(env, `🎉 Got their ticket: ${s.email} - ${sub.event_name} / ${sub.ticket_name}${paid ? " (Priority)" : " (free)"}`);
+  }
+  return page(
+    "Enjoy your race",
+    `<div class="card">
+      <h2>&#127881; Great - enjoy the race!</h2>
+      <p>We've stopped the alerts for ${what}.</p>
+      <form method="POST" action="/feedback">
+        <input type="hidden" name="email" value="${escapeHtml(s.email)}">
+        <label>How did it go? One line helps other athletes trust the alerts (optional)
+          <textarea name="message" required rows="3" style="width:100%;padding:10px;font-size:1rem;border:1px solid #ccc;border-radius:6px;box-sizing:border-box;margin-top:6px;font-family:inherit"></textarea>
+        </label>
+        <button type="submit">Send</button>
+      </form>
+      <p><a href="/my-alerts">Back to my alerts</a></p>
+    </div>`,
+    { "Set-Cookie": sessionCookieHeader(token) }
+  );
 }
 
 async function handleRemoveSaleWatch(req: Request, env: Env): Promise<Response> {
@@ -7638,6 +7727,12 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
   const nav = navBar("/", subscriber, counts.tickets + counts.races, !subscriber, env);
   const races = await listDirectoryEvents(env);
   const raceLink = (e: DirectoryEvent) => `<a href="/hyrox/${e.slug}">HYROX ${escapeHtml(shortRaceName(e.title).city)}</a>`;
+  // Race page for a shop event name ("HYROX Nashville | Season 26/27" -> /hyrox/nashville), when there is one.
+  const slugs = new Set(races.map((e) => e.slug));
+  const raceHref = (eventName: string) => {
+    const slug = citySlug(eventName);
+    return slugs.has(slug) ? `/hyrox/${slug}` : "";
+  };
   const otherGuides = (current: string) =>
     `<div class="card race-links"><h2>More guides</h2>${GUIDE_SLUGS.filter((s) => s !== current)
       .map((s) => `<a href="/guides/${s}">${GUIDE_TITLES[s]}</a>`)
@@ -7778,7 +7873,12 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
     ${
       spec?.length
         ? `<div class="card"><h2>Spectator tickets being watched right now</h2><p class="hint">Races where supporters are watching spectator tickets on RoxRaceAlerts, and how many of those days are sold out.</p><ul class="status-list">${spec
-            .map((r: any) => `<li><span>${escapeHtml(shortRaceName(r.event_name).name)}</span><span>${Number(r.sold) > 0 ? `<span class="event-badge off">${r.sold} of ${r.n} sold out</span>` : `<span class="event-badge on">available</span>`}</span></li>`)
+            .map((r: any) => {
+              // The page's visitors come for a sold-out race: send them to its page, where the alert is one step away.
+              const href = raceHref(r.event_name);
+              const name = escapeHtml(shortRaceName(r.event_name).name);
+              return `<li><span>${href ? `<a href="${href}">${name} spectator tickets</a>` : name}</span><span>${Number(r.sold) > 0 ? `<span class="event-badge off">${r.sold} of ${r.n} sold out</span>` : `<span class="event-badge on">available</span>`}</span></li>`;
+            })
             .join("")}</ul></div>`
         : ""
     }
@@ -9853,6 +9953,7 @@ const worker = {
       if (url.pathname === "/my-alerts" && req.method === "GET") return await handleMyAlerts(req, env);
       if (url.pathname === "/remove-subscription" && req.method === "POST") return await handleRemoveSubscription(req, env);
       if (url.pathname === "/mark-purchased" && req.method === "POST") return await handleMarkPurchased(req, env);
+      if (url.pathname === "/got-ticket" && (req.method === "GET" || req.method === "POST")) return await handleGotTicket(req, env);
       if (url.pathname === "/remove-sale-watch" && req.method === "POST") return await handleRemoveSaleWatch(req, env);
       if (url.pathname === "/mark-race-purchased" && req.method === "POST") return await handleMarkRacePurchased(req, env);
       if (url.pathname === "/sign-out" && req.method === "GET") return handleSignOut(env);
