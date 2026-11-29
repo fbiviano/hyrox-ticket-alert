@@ -633,6 +633,48 @@ body.wide{max-width:980px}
 </style></head>
 <body${wide ? ' class="wide"' : ""}>${seo.ownH1 ? '<p class="brand">RoxRaceAlerts</p>' : "<h1>RoxRaceAlerts</h1>"}${body}
 <p><small>Independent HYROX ticket-availability alerts. Not affiliated with HYROX or vivenu. &middot; <a href="/about">About</a> &middot; <a href="/hyrox-schedule">Race schedule</a> &middot; <a href="/guides/sold-out-hyrox-tickets">Sold-out tickets</a> &middot; <a href="/guides/hyrox-ticket-sale-dates">Sale dates</a> &middot; <a href="/guides/hyrox-ticket-types">Ticket types</a> &middot; <a href="/guides/hyrox-spectator-tickets">Spectator tickets</a> &middot; <a href="/tickets-back">Tickets that came back</a> &middot; <a href="/supporters">For gyms</a> &middot; <a href="/feedback">Feedback</a> &middot; <a href="/partners">Partner with us</a> &middot; <a href="/terms">Terms &amp; refunds</a> &middot; <a href="/privacy">Privacy</a><br>RoxRaceAlerts is operated by ${SELLER_ADDRESS} &middot; <a href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a></small></p>
+<style>.email-hint{font-size:0.9rem;color:#9a6700;margin:6px 0}.email-hint button,.email-hint button:hover{background:none;color:#0645ad;border:0;padding:0;margin:0;font-size:inherit;text-decoration:underline;cursor:pointer}</style>
+<script>
+// "Did you mean name@gmail.com?" under any email field that looks mistyped; one tap takes the fix.
+(function () {
+  var D = { 'gmial.com': 'gmail.com', 'gmai.com': 'gmail.com', 'gnail.com': 'gmail.com', 'gamil.com': 'gmail.com', 'gmali.com': 'gmail.com', 'gmaill.com': 'gmail.com', 'gmail.co': 'gmail.com', 'gmail.cm': 'gmail.com', 'gmail.om': 'gmail.com', 'hotmial.com': 'hotmail.com', 'hotmai.com': 'hotmail.com', 'hotnail.com': 'hotmail.com', 'hotmail.co': 'hotmail.com', 'outlok.com': 'outlook.com', 'outloo.com': 'outlook.com', 'outlokk.com': 'outlook.com', 'outlook.co': 'outlook.com', 'yaho.com': 'yahoo.com', 'yahooo.com': 'yahoo.com', 'yahoo.co': 'yahoo.com', 'iclod.com': 'icloud.com', 'icoud.com': 'icloud.com', 'icloud.co': 'icloud.com' };
+  var T = ['con', 'cmo', 'ocm', 'vom', 'xom', 'comm', 'coom', 'c0m'];
+  function fix(v) {
+    var at = v.lastIndexOf('@');
+    if (at < 1) return '';
+    var dom = v.slice(at + 1).toLowerCase();
+    var dot = dom.lastIndexOf('.');
+    if (dot < 1) return '';
+    if (T.indexOf(dom.slice(dot + 1)) >= 0) dom = dom.slice(0, dot) + '.com';
+    if (D[dom]) dom = D[dom];
+    var out = v.slice(0, at) + '@' + dom;
+    return out.toLowerCase() === v.toLowerCase() ? '' : out;
+  }
+  function check(inp) {
+    var better = fix(inp.value.trim());
+    var h = inp._hint;
+    if (!better) { if (h) h.hidden = true; return; }
+    if (!h) {
+      h = document.createElement('div');
+      h.className = 'email-hint';
+      inp._hint = h;
+      var after = inp.parentElement && inp.parentElement.classList.contains('row') ? inp.parentElement : inp;
+      after.insertAdjacentElement('afterend', h);
+    }
+    h.hidden = false;
+    h.textContent = 'Did you mean ';
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = better;
+    b.onclick = function () { inp.value = better; h.hidden = true; };
+    h.appendChild(b);
+    h.appendChild(document.createTextNode('?'));
+  }
+  function on(e) { var t = e.target; if (t && t.tagName === 'INPUT' && t.type === 'email') check(t); }
+  document.addEventListener('input', on);
+  document.addEventListener('focusout', on);
+})();
+</script>
 </body></html>`,
     {
       headers: {
@@ -3351,11 +3393,8 @@ interface SubscriberLookup {
 /** Slips of the finger that can only be mistakes (".con" is not a real ending): someone paid for a
  * Season pass on "...@outlook.con" on 2026-11-17, got nothing, and paid again with the right address. */
 function fixEmailTypos(email: string): string {
-  return email
-    .replace(/\.(con|cmo|ocm|vom|xom|comm|coom|c0m)$/, ".com")
-    .replace(/@(gmial|gmai|gnail|gamil|gmali|gmaill)\./, "@gmail.")
-    .replace(/@(hotmial|hotmai|hotnail)\./, "@hotmail.")
-    .replace(/@(outlok|outloo|outlokk)\./, "@outlook.");
+  // Everything less certain ("gmial.com") is only suggested on the page ("Did you mean ...?" in page()).
+  return email.replace(/\.(con|cmo|ocm|vom|xom|comm|coom|c0m)$/, ".com");
 }
 
 async function getOrCreateSubscriber(req: Request, env: Env, form: FormData): Promise<SubscriberLookup | Response> {
@@ -3987,7 +4026,22 @@ async function handleResendWebhook(req: Request, env: Env): Promise<Response> {
       )
         .bind(String(row.to_address).toLowerCase())
         .run();
-      if (r.meta.changes) await pingAdmin(env, `${type === "bounced" ? "📭 Email bounced" : "🚫 Marked as spam"}: ${row.to_address} - alerts to it stopped`);
+      if (r.meta.changes) {
+        // Someone who paid and now gets nothing must not look like any other bounce.
+        const paid = await env.DB.prepare(
+          `SELECT (SELECT COUNT(*) FROM race_priority p WHERE p.subscriber_id = s.id AND p.amount_cents > 0) + (SELECT COUNT(*) FROM ticket_priority p WHERE p.subscriber_id = s.id AND p.amount_cents > 0)
+             + (SELECT COUNT(*) FROM season_pass p WHERE p.subscriber_id = s.id AND p.amount_cents > 0) AS n FROM subscribers s WHERE s.email = ?`
+        )
+          .bind(String(row.to_address).toLowerCase())
+          .first<any>();
+        const what = type === "bounced" ? "📭 Email bounced" : "🚫 Marked as spam";
+        await pingAdmin(
+          env,
+          Number(paid?.n) > 0
+            ? `🚨🚨 PAYING BUYER - ${what}: ${row.to_address}\nThey paid for Priority and now get NO alerts (address probably mistyped). Check Stripe for the right address, or refund.`
+            : `${what}: ${row.to_address} - alerts to it stopped`
+        );
+      }
     }
   }
   return new Response("ok");
