@@ -2162,11 +2162,25 @@ function newWhatsAppCode(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => WA_CODE_ALPHABET[b % WA_CODE_ALPHABET.length]).join("");
 }
 
-/** May this subscriber be offered the "link WhatsApp" button right now? */
+/** May this subscriber be offered the "link WhatsApp" button right now?
+ * WhatsApp comes with Priority: callers set s.has_any_priority (hasAnyPriority) before asking. The admin always may. */
 function whatsappLinkingOpen(env: Env, s: any): boolean {
   if (!env.WHATSAPP_TOKEN || !env.WHATSAPP_PUBLIC_NUMBER || !s.verified) return false;
-  if (env.WHATSAPP_OPEN_TO_ALL === "1") return true;
-  return !!env.ADMIN_EMAIL && String(s.email).toLowerCase() === env.ADMIN_EMAIL.toLowerCase();
+  const isAdmin = !!env.ADMIN_EMAIL && String(s.email).toLowerCase() === env.ADMIN_EMAIL.toLowerCase();
+  if (isAdmin) return true;
+  return env.WHATSAPP_OPEN_TO_ALL === "1" && !!s.has_any_priority;
+}
+
+/** Has this subscriber ever bought Priority (any race or ticket), or a season pass that is still valid? */
+async function hasAnyPriority(env: Env, subscriberId: number): Promise<boolean> {
+  const row = await env.DB.prepare(
+    `SELECT (EXISTS(SELECT 1 FROM ticket_priority WHERE subscriber_id = ?1)
+       OR EXISTS(SELECT 1 FROM race_priority WHERE subscriber_id = ?1)
+       OR ${hasSeasonPassSql("?1")}) AS p`
+  )
+    .bind(subscriberId)
+    .first<any>();
+  return !!row?.p;
 }
 
 function renderWhatsAppCard(env: Env, s: any): string {
@@ -2183,6 +2197,13 @@ function renderWhatsAppCard(env: Env, s: any): string {
     // Before launch: collect numbers (website opt-in) so nobody has to be asked again.
     // At launch each gets one message asking them to reply START, which also proves the number is theirs.
     if (!s.verified) return "";
+    if (env.WHATSAPP_OPEN_TO_ALL === "1" && env.WHATSAPP_TOKEN) {
+      return `<div class="card">
+      <h2>WhatsApp alerts</h2>
+      <p>WhatsApp alerts come with <b>Priority</b>. Get Priority on any race or ticket you watch (from ${PRIORITY_PRICE_LABEL}, one-off) and you can switch WhatsApp on right here.</p>
+      <p class="consent">Email and Telegram alerts stay free.</p>
+    </div>`;
+    }
     if (s.whatsapp_waitlist_phone) {
       return `<div class="card">
       <h2>WhatsApp alerts</h2>
@@ -2286,8 +2307,9 @@ async function handleWhatsAppLink(req: Request, env: Env): Promise<Response> {
   const form = await req.formData();
   const token = String(form.get("token") || "");
   const s = await env.DB.prepare("SELECT * FROM subscribers WHERE unsubscribe_token = ?").bind(token).first<any>();
+  if (s) s.has_any_priority = await hasAnyPriority(env, s.id);
   if (!s || !whatsappLinkingOpen(env, s)) {
-    return page("Not available", `<div class="card"><p>WhatsApp alerts aren't available for this account yet. <a href="/my-alerts">Back to my alerts</a></p></div>`);
+    return page("Not available", `<div class="card"><p>WhatsApp alerts come with Priority. Get Priority on a race you watch, then switch WhatsApp on from My alerts. <a href="/my-alerts">Back to my alerts</a></p></div>`);
   }
   const code = newWhatsAppCode();
   await env.DB.prepare("UPDATE subscribers SET whatsapp_code = ?, whatsapp_code_expires = datetime('now', '+30 minutes') WHERE id = ?")
@@ -2649,6 +2671,10 @@ async function handleTelegramWebhook(req: Request, env: Env): Promise<Response> 
   try {
     if (env.TELEGRAM_CHAT_ID && chatId === String(env.TELEGRAM_CHAT_ID) && /^\/update_/i.test(text)) {
       await handleUpdateCommand(env, text);
+      return new Response("ok");
+    }
+    if (env.TELEGRAM_CHAT_ID && chatId === String(env.TELEGRAM_CHAT_ID) && /^\/wa_notice_send\b/i.test(text)) {
+      await sendWhatsAppPriorityNotice(env);
       return new Response("ok");
     }
     if (env.TELEGRAM_CHAT_ID && chatId === String(env.TELEGRAM_CHAT_ID) && /^\/nudge_/i.test(text)) {
@@ -3176,6 +3202,7 @@ async function sendPriorityReceipt(env: Env, subscriberId: number, what: string)
     const s = await env.DB.prepare("SELECT * FROM subscribers WHERE id = ?").bind(subscriberId).first<any>();
     if (!s) return;
     const myAlerts = `${env.SITE_URL}/my-alerts?token=${s.unsubscribe_token}`;
+    s.has_any_priority = true; // this is the receipt for a Priority payment
     const wa = !s.whatsapp_phone && whatsappLinkingOpen(env, s);
     await sendEmail(
       env,
@@ -3929,6 +3956,44 @@ async function sendUpdateEmails(env: Env): Promise<void> {
     }
     await pause(600); // the email API allows a couple of requests a second
   }
+}
+
+/** Admin's Telegram /wa_notice_send: emails everyone who linked WhatsApp without Priority (from before
+ * WhatsApp was limited to Priority, 2026-11-30) that it is part of Priority and may be switched off.
+ * Each person gets it once (ids kept in kv_meta 'wa_priority_notice'). */
+async function sendWhatsAppPriorityNotice(env: Env): Promise<void> {
+  const row = await env.DB.prepare("SELECT value FROM kv_meta WHERE key = 'wa_priority_notice'").first<any>();
+  const done: number[] = row?.value ? JSON.parse(row.value) : [];
+  const { results } = await env.DB.prepare(
+    `SELECT id, email, unsubscribe_token FROM subscribers s
+     WHERE s.whatsapp_phone IS NOT NULL
+       AND NOT EXISTS(SELECT 1 FROM ticket_priority WHERE subscriber_id = s.id)
+       AND NOT EXISTS(SELECT 1 FROM race_priority WHERE subscriber_id = s.id)
+       AND NOT ${hasSeasonPassSql("s.id")}`
+  ).all<any>();
+  const admin = String(env.ADMIN_EMAIL || "").toLowerCase();
+  const sentTo: string[] = [];
+  for (const s of results || []) {
+    if (done.includes(s.id) || String(s.email).toLowerCase() === admin) continue;
+    const link = `${env.SITE_URL}/my-alerts?token=${s.unsubscribe_token}`;
+    try {
+      await sendEmail(
+        env,
+        s.email,
+        "Your WhatsApp alerts",
+        `<p>Hi,</p><p>Thanks for switching on WhatsApp alerts on RoxRaceAlerts!</p><p>WhatsApp alerts are part of Priority, and your account doesn't have Priority. They're still on for now, but we may switch them off soon.</p><p>To keep them, get Priority on any race you watch (${PRIORITY_PRICE_LABEL} one-off, or ${SEASON_PRICE_LABEL} for the whole season) from <a href="${link}">My alerts</a>.</p><p>Your email and Telegram alerts stay free, as always.</p><p>RoxRaceAlerts</p>`,
+        `Hi,\n\nThanks for switching on WhatsApp alerts on RoxRaceAlerts!\n\nWhatsApp alerts are part of Priority, and your account doesn't have Priority. They're still on for now, but we may switch them off soon.\n\nTo keep them, get Priority on any race you watch (${PRIORITY_PRICE_LABEL} one-off, or ${SEASON_PRICE_LABEL} for the whole season) from My alerts: ${link}\n\nYour email and Telegram alerts stay free, as always.\n\nRoxRaceAlerts`
+      );
+      done.push(s.id);
+      sentTo.push(s.email);
+    } catch (e) {
+      console.error(`WhatsApp notice to ${s.email} failed:`, e);
+    }
+  }
+  await env.DB.prepare("INSERT INTO kv_meta (key, value) VALUES ('wa_priority_notice', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .bind(JSON.stringify(done))
+    .run();
+  await pingAdmin(env, sentTo.length ? `📨 WhatsApp/Priority notice sent to ${sentTo.length}:\n${sentTo.join("\n")}` : "📨 WhatsApp/Priority notice: nobody left to send to.");
 }
 
 /** Admin's Telegram: /update_test sends the email to ADMIN_EMAIL, /update_send asks to start the
@@ -4771,6 +4836,9 @@ async function handleMyAlerts(req: Request, env: Env): Promise<Response> {
   }
 
   const seasonActive = await hasSeasonPass(env, subscriber.id);
+  // Right after paying the Stripe webhook may not have landed yet: treat "?priority=success" as Priority for the
+  // WhatsApp offer (the /whatsapp/link handler still checks the database).
+  subscriber.has_any_priority = url.searchParams.get("priority") === "success" || (await hasAnyPriority(env, subscriber.id));
   const multiRace = (await watchedRaceCount(env, subscriber.id)) >= 2;
   const rows = await renderTicketRows(subscriber.id, subscriber.unsubscribe_token, env, priorityOpen(env, subscriber), seasonActive);
   const saleRows = await renderSaleWatchRows(subscriber.id, subscriber.unsubscribe_token, env, priorityOpen(env, subscriber), seasonActive);
