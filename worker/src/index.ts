@@ -3075,6 +3075,8 @@ async function startPriorityCheckout(env: Env, s: any, kind: PriorityKind, item:
     "metadata[kind]": kind,
     success_url: `${env.SITE_URL}${successPath}`,
     cancel_url: `${env.SITE_URL}/my-alerts`,
+    // One hour, not Stripe's 24: the "you didn't finish" reminder goes out when it expires.
+    expires_at: String(Math.floor(Date.now() / 1000) + CHECKOUT_EXPIRY_SECONDS),
     // Once WhatsApp is live nobody types a number: they link from My alerts by sending START, so the
     // number is always right. Before launch, checkout collected numbers for the waitlist.
     "custom_text[submit][message]": whatsappLive(env)
@@ -3222,6 +3224,123 @@ async function sendPriorityReceipt(env: Env, subscriberId: number, what: string)
   }
 }
 
+// ---------------------------------------------------------------------------
+// Unfinished checkout reminder (2026-12-01): of 75 checkouts opened in the first five weeks, 20 were
+// never paid (16 people, 5 came back by themselves). A checkout now expires after an hour; Stripe then
+// sends checkout.session.expired and the person gets ONE email with a link that opens a fresh checkout
+// for the same thing. Nothing is sent if they paid meanwhile, already hold the season, had a reminder in
+// the last 7 days, or the expired checkout was itself opened from a reminder (no loops).
+// ---------------------------------------------------------------------------
+const CHECKOUT_EXPIRY_SECONDS = 3600;
+
+async function ensureCheckoutRemindersTable(env: Env): Promise<void> {
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS checkout_reminders (id TEXT PRIMARY KEY, session_id TEXT NOT NULL UNIQUE, subscriber_id INTEGER NOT NULL, kind TEXT NOT NULL, meta TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')), opened_at TEXT, paid_at TEXT)"
+  ).run();
+}
+
+/** Does this person already have what the checkout was for? */
+async function alreadyCovered(env: Env, subscriberId: number, kind: string, meta: any): Promise<boolean> {
+  if (await hasSeasonPass(env, subscriberId)) return true;
+  if (kind === "ticket") return !!meta.event_name && (await ownsTicketPriority(env, subscriberId, String(meta.event_name)));
+  if (kind === "race") return !!meta.event_url && (await ownsRacePriority(env, subscriberId, String(meta.event_url)));
+  return false;
+}
+
+function reminderWhat(kind: string, meta: any): string {
+  if (kind === "season") return "Season Priority (every race you watch)";
+  return `Priority for ${shortRaceName(String(meta.event_name || meta.event_title || "your race")).name}`;
+}
+
+async function remindUnfinishedCheckout(env: Env, session: any): Promise<void> {
+  try {
+    if (!session || session.payment_status === "paid") return;
+    const meta = session.metadata || {};
+    if (meta.reminder === "1") return;
+    const subscriberId = Number(meta.subscriber_id) || 0;
+    const kind = String(meta.kind || "race");
+    const s = subscriberId ? await env.DB.prepare("SELECT * FROM subscribers WHERE id = ?").bind(subscriberId).first<any>() : null;
+    if (!s || !s.verified) return;
+    if (await alreadyCovered(env, s.id, kind, meta)) return;
+    await ensureCheckoutRemindersTable(env);
+    const recent = await env.DB.prepare("SELECT 1 AS x FROM checkout_reminders WHERE subscriber_id = ? AND created_at > datetime('now', '-7 days')").bind(s.id).first<any>();
+    if (recent) return;
+    const id = randomToken();
+    const ins = await env.DB.prepare("INSERT OR IGNORE INTO checkout_reminders (id, session_id, subscriber_id, kind, meta) VALUES (?, ?, ?, ?, ?)")
+      .bind(id, String(session.id), s.id, kind, JSON.stringify(meta))
+      .run();
+    if (!ins.meta.changes) return;
+    const what = reminderWhat(kind, meta);
+    const price = money(Number(session.amount_total) || (kind === "season" ? SEASON_PRICE_CENTS : PRIORITY_PRICE_CENTS));
+    const finish = `${env.SITE_URL}/priority/finish?r=${id}`;
+    const unsubLink = `${env.SITE_URL}/unsubscribe?token=${s.unsubscribe_token}`;
+    await sendEmail(
+      env,
+      s.email,
+      `Your ${what} isn't on yet`,
+      `<p>You started <b>${escapeHtml(what)}</b> but the payment wasn't finished, so nothing was charged and your alerts are free alerts for now.</p>
+       <p>Priority alerts you before everyone else when a ticket comes back, also on WhatsApp. ${price} once, no subscription.</p>
+       <p><a href="${finish}">Finish - ${price}</a></p>
+       <p>Not for you? Ignore this email: your free alerts keep running and we won't remind you again.</p>
+       <p><small>Priority speeds up your alerts; it doesn't reserve a ticket. <a href="${unsubLink}">Unsubscribe from everything</a></small></p>`,
+      `You started ${what} but the payment wasn't finished, so nothing was charged and your alerts are free alerts for now.\n\nPriority alerts you before everyone else when a ticket comes back, also on WhatsApp. ${price} once, no subscription.\n\nFinish - ${price}: ${finish}\n\nNot for you? Ignore this email: your free alerts keep running and we won't remind you again.\n\nUnsubscribe from everything: ${unsubLink}`
+    );
+    await pingAdmin(env, `🛒 Unfinished checkout - reminder sent: ${s.email} - ${what}`);
+  } catch (e) {
+    console.error("Checkout reminder failed:", e);
+  }
+}
+
+/** The link in the reminder. GET only asks (mail scanners open links); the button opens a fresh checkout. */
+async function handlePriorityFinish(req: Request, env: Env): Promise<Response> {
+  const url = new URL(req.url);
+  const form = req.method === "POST" ? await req.formData() : null;
+  const rid = String((form ? form.get("r") : url.searchParams.get("r")) || "");
+  await ensureCheckoutRemindersTable(env);
+  const r = rid ? await env.DB.prepare("SELECT * FROM checkout_reminders WHERE id = ?").bind(rid).first<any>() : null;
+  const s = r ? await env.DB.prepare("SELECT * FROM subscribers WHERE id = ?").bind(r.subscriber_id).first<any>() : null;
+  if (!r || !s) return page("Not found", `<div class="card"><p>This link no longer works. <a href="/my-alerts">My alerts</a></p></div>`);
+  const meta = JSON.parse(String(r.meta || "{}"));
+  const cookie = { "Set-Cookie": sessionCookieHeader(s.unsubscribe_token) };
+  const myAlerts = new Response(null, { status: 303, headers: { Location: `${env.SITE_URL}/my-alerts`, ...cookie } });
+  if (await alreadyCovered(env, s.id, r.kind, meta)) return myAlerts;
+  if (!priorityOpen(env, s)) return page("Not available", `<div class="card"><p>Priority isn't available for this right now. <a href="/my-alerts">My alerts</a></p></div>`);
+
+  let item: PriorityItem | null = null;
+  if (r.kind === "season") item = seasonPriorityItem(env, await seasonPriceFor(env, s.id));
+  else if (r.kind === "ticket" && meta.event_name) item = ticketPriorityItem(env, String(meta.event_name));
+  else if (r.kind === "race" && meta.event_url) {
+    const race = await env.DB.prepare("SELECT event_url, event_title, resolved FROM sale_watch WHERE event_url = ?").bind(String(meta.event_url)).first<any>();
+    if (race) item = racePriorityItem(env, race);
+  }
+  if (!item) return myAlerts;
+  const what = reminderWhat(r.kind, meta);
+
+  if (!form) {
+    if (!r.opened_at) await env.DB.prepare("UPDATE checkout_reminders SET opened_at = datetime('now') WHERE id = ?").bind(r.id).run();
+    return page(
+      "Finish your Priority",
+      `<div class="card">
+        <h2>&#9889; ${escapeHtml(what)}</h2>
+        <p>Alerted before everyone else when a ticket comes back, also on WhatsApp. ${money(item.cents)} once, no subscription.</p>
+        <form method="POST" action="/priority/finish"><input type="hidden" name="r" value="${escapeHtml(r.id)}"><button type="submit">Pay ${money(item.cents)}</button></form>
+        <p><a href="/my-alerts">No thanks - keep my free alerts</a></p>
+        <p class="consent">Priority speeds up your alerts; it doesn't reserve or guarantee a ticket. <a href="/terms">Terms &amp; refunds</a></p>
+      </div>`,
+      cookie
+    );
+  }
+  // Still parked over the free limit? Paying adds it, as on the limit page.
+  if (meta.pending_id) {
+    const pend = await env.DB.prepare("SELECT 1 AS x FROM pending_watches WHERE id = ?").bind(String(meta.pending_id)).first<any>();
+    if (pend) item.metadata = { ...item.metadata, pending_id: String(meta.pending_id) };
+  }
+  item.metadata = { ...item.metadata, reminder: "1", reminder_id: r.id };
+  const checkout = await startPriorityCheckout(env, s, r.kind as PriorityKind, item, "/my-alerts?priority=success");
+  if (!checkout) return page("Payment unavailable", `<div class="card"><p>We couldn't start the payment just now - nothing was charged. <a href="/my-alerts">My alerts</a></p></div>`);
+  return new Response(null, { status: 303, headers: { Location: checkout, ...cookie } });
+}
+
 async function handleStripeWebhook(req: Request, env: Env): Promise<Response> {
   if (!env.STRIPE_WEBHOOK_SECRET) return new Response("Not configured", { status: 503 });
   const raw = await req.text();
@@ -3232,6 +3351,10 @@ async function handleStripeWebhook(req: Request, env: Env): Promise<Response> {
   try {
     evt = JSON.parse(raw);
   } catch {
+    return new Response("ok");
+  }
+  if (evt?.type === "checkout.session.expired") {
+    await remindUnfinishedCheckout(env, evt.data?.object);
     return new Response("ok");
   }
   if (evt?.type !== "checkout.session.completed") return new Response("ok");
@@ -3245,6 +3368,11 @@ async function handleStripeWebhook(req: Request, env: Env): Promise<Response> {
   else if (waRaw && env.TELEGRAM_CHAT_ID) {
     // Typed something we can't use (usually a missing country code) - the admin can fix it by hand.
     await sendTelegramTo(env, env.TELEGRAM_CHAT_ID, `⚠️ Priority buyer ${session.customer_email || session.metadata?.subscriber_id} gave an unusable WhatsApp number: "${waRaw.slice(0, 40)}"`, "reply");
+  }
+
+  if (session.metadata?.reminder_id) {
+    await env.DB.prepare("UPDATE checkout_reminders SET paid_at = datetime('now') WHERE id = ?").bind(String(session.metadata.reminder_id)).run().catch(() => {});
+    await pingAdmin(env, "💰 ...that purchase came from an unfinished-checkout reminder");
   }
 
   // A race added over the free limit becomes a real watch once its Priority is paid.
@@ -10167,6 +10295,7 @@ const worker = {
       if (url.pathname === "/stripe/webhook" && req.method === "POST") return await handleStripeWebhook(req, env);
       if (url.pathname === "/resend/webhook" && req.method === "POST") return await handleResendWebhook(req, env);
       if (url.pathname === "/priority/checkout" && req.method === "POST") return await handlePriorityCheckout(req, env);
+      if (url.pathname === "/priority/finish" && (req.method === "GET" || req.method === "POST")) return await handlePriorityFinish(req, env);
       if (url.pathname === "/watching" && req.method === "GET") return await handleWatchingPage(req, env);
       if (url.pathname === "/terms" && req.method === "GET") return handleTermsPage(env);
       if (url.pathname === "/privacy" && req.method === "GET") return handlePrivacyPage(env);

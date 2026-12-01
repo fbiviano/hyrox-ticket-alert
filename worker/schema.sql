@@ -559,3 +559,17 @@ CREATE TABLE IF NOT EXISTS pending_watches (
   payload TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- Unfinished checkout reminders (2026-12-01): one row per expired, unpaid Stripe checkout we emailed about
+-- (checkout.session.expired webhook, checkouts expire after 1 hour). id = the /priority/finish?r= link;
+-- opened_at = link opened, paid_at = paid through it. The Worker also creates it on first use.
+CREATE TABLE IF NOT EXISTS checkout_reminders (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL UNIQUE,
+  subscriber_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  meta TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  opened_at TEXT,
+  paid_at TEXT
+);
