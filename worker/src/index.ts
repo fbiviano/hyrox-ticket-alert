@@ -6560,6 +6560,19 @@ async function moveNextEditionWatches(env: Env, newUrl: string, title: string, e
 
 /** /hyrox/<city> for a city whose last race is over and whose next edition isn't announced:
  * what happened, that nothing is on sale, and the alert for when the next edition opens. */
+// SEO test, started December 2026. "Next edition" pages sit at place 6 to 10 for "hyrox <city>
+// 2027" but only about 1 in 80 searchers clicks (Search Console, 17-30 Nov 2026). Guess: the title
+// "Not Announced Yet" answers the question on Google, so nobody needs the page. Half the cities
+// (a stable split by slug) get a title and description that ask the question instead; the
+// heading and the page text are the same for both groups. Judge after about four weeks by clicks
+// per impression of the two groups against their 17-30 Nov baseline (control 17 clicks / 1,220
+// shown, test 16 / 1,431). The loser's wording is then removed.
+function titleTestQuestion(slug: string): boolean {
+  let n = 0;
+  for (let i = 0; i < slug.length; i++) n += slug.charCodeAt(i);
+  return n % 2 === 1;
+}
+
 async function nextEditionPage(req: Request, env: Env, ev: DirectoryEvent, upcoming: DirectoryEvent[], past: DirectoryEvent[]): Promise<Response> {
   const subscriber = await getSessionSubscriber(req, env);
   const counts = subscriber ? await getWatchCounts(subscriber.id, env) : { tickets: 0, races: 0 };
@@ -6606,8 +6619,13 @@ async function nextEditionPage(req: Request, env: Env, ev: DirectoryEvent, upcom
       `Only on the official HYROX shop (hyrox.com). RoxRaceAlerts is an independent alert service built by a HYROX athlete; we never sell or reserve tickets.`,
     ],
   ];
-  const title = `HYROX ${cityShown} ${nextYear} Tickets: Not Announced Yet, Release Date & Alerts | RoxRaceAlerts`;
-  const description = `HYROX ${city} ${nextYear} tickets are not on sale: the next edition hasn't been announced. The last ${name} was on ${lastDay}. Free alert the moment the next ${city} ticket sale opens.`;
+  const asQuestion = titleTestQuestion(ev.slug || "");
+  const title = asQuestion
+    ? `HYROX ${cityShown} ${nextYear}: When Do Tickets Go on Sale? Free Alert | RoxRaceAlerts`
+    : `HYROX ${cityShown} ${nextYear} Tickets: Not Announced Yet, Release Date & Alerts | RoxRaceAlerts`;
+  const description = asQuestion
+    ? `When do HYROX ${city} ${nextYear} tickets go on sale? The last ${name} was on ${lastDay}. How HYROX usually announces the next edition, plus a free email the moment the ${city} sale opens.`
+    : `HYROX ${city} ${nextYear} tickets are not on sale: the next edition hasn't been announced. The last ${name} was on ${lastDay}. Free alert the moment the next ${city} ticket sale opens.`;
   const pageUrl = `${env.SITE_URL}/hyrox/${ev.slug}`;
   const seo: PageSeo = {
     description,
