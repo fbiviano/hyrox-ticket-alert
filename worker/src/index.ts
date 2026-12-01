@@ -5179,11 +5179,17 @@ async function checkSaleWatches(env: Env): Promise<void> {
         WHERE event_url = sw.event_url AND status = 'approved' AND live_at_utc IS NOT NULL
         ORDER BY live_at_utc DESC LIMIT 1) AS announced_live_at
      FROM sale_watch sw
-     WHERE sw.resolved = 0 AND (sw.event_date IS NULL OR sw.event_date >= ?)
+     WHERE sw.resolved = 0 AND (sw.event_date IS NULL OR sw.event_date >= ?1)
        AND EXISTS (
          SELECT 1 FROM sale_watchers w JOIN subscribers s ON s.id = w.subscriber_id
          WHERE s.verified = 1 AND w.event_url = sw.event_url
        )
+       -- "Next edition" watches sit on a finished race's page, which hyrox.com has usually taken
+       -- down. They move to the new page when it is listed (moveNextEditionWatches), so the old
+       -- address is only looked at every six hours (in case it is reused): on 2026-12-01 these
+       -- were 18 of 33 watches and used up over half of the few requests hyrox.com lets through.
+       AND NOT (sw.event_date IS NULL AND sw.last_checked_at IS NOT NULL AND sw.last_checked_at > datetime('now', '-6 hours')
+         AND EXISTS (SELECT 1 FROM event_directory d WHERE d.url = sw.event_url AND COALESCE(d.event_end_date, d.event_date) < ?1))
      -- Longest-unchecked first, so a round cut short by rate limiting never starves the same races.
      ORDER BY sw.last_checked_at IS NOT NULL, sw.last_checked_at`
   )
@@ -5220,6 +5226,21 @@ async function checkSaleWatches(env: Env): Promise<void> {
       continue;
     }
     await env.DB.prepare("UPDATE sale_watch SET last_checked_at = datetime('now') WHERE event_url = ?").bind(row.event_url).run();
+    // The race list shares this answer: a race checked here doesn't need the directory refresh to
+    // ask hyrox.com again, and a sale found here shows as on sale right away (it used to stay
+    // "not on sale" on the site after the alert went out).
+    const nowIso = new Date().toISOString();
+    await env.DB.prepare(
+      found
+        ? `UPDATE event_directory SET on_sale = 1, last_sale_check = datetime('now'),
+           on_sale_since = CASE WHEN presale_live_at IS NOT NULL OR presale_is_live = 1 THEN COALESCE(on_sale_since, presale_live_at, ?2) ELSE on_sale_since END,
+           presale_note = NULL, presale_live_at = NULL, presale_is_live = 0
+           WHERE url = ?1`
+        : "UPDATE event_directory SET last_sale_check = datetime('now') WHERE url = ?1 AND on_sale = 0 AND ?2 IS NOT NULL"
+    )
+      .bind(row.event_url, nowIso)
+      .run()
+      .catch((e) => console.error("directory update from sale watch failed:", e));
     if (!found) continue; // still not on sale
 
     // Clear any Instagram-derived presale info too - the real shop is live
@@ -5353,8 +5374,11 @@ async function refreshEventDirectorySaleStatus(env: Env): Promise<void> {
      WHERE (event_date IS NULL OR event_date >= ?)
      -- On-sale races whose shop we don't know yet come first: once known, ticket lookups for
      -- them skip hyrox.com entirely (see handleResolve).
+     -- Then longest-unchecked first. Sorting by race date before that (as until 2026-12-01) sent
+     -- every round to the same few soonest races: 22 others went unchecked for months and 8 races
+     -- with an open sale were still listed as not on sale.
      ORDER BY (on_sale = 1 AND shop_url IS NULL) DESC, on_sale ASC, (presale_live_at IS NOT NULL AND presale_live_at <= ?) DESC,
-       event_date IS NULL, event_date ASC, last_sale_check IS NOT NULL, last_sale_check ASC
+       last_sale_check IS NOT NULL, last_sale_check ASC, event_date IS NULL, event_date ASC
      LIMIT ?`
   )
     .bind(today, nowIso, SALE_STATUS_BATCH_SIZE)
@@ -6234,12 +6258,28 @@ async function indexEvents(env: Env): Promise<number> {
   const { results: existing } = await env.DB.prepare("SELECT url, updated_at FROM event_directory").all<any>();
   const existingMap = new Map((existing || []).map((r: any) => [r.url, r.updated_at]));
 
-  const toIndex = urls.filter((u) => !existingMap.has(u) || (existingMap.get(u) as string) < staleCutoff).slice(0, INDEX_BATCH_SIZE);
+  // New races first, then the longest-unrefreshed. They used to go in sitemap order with no pause,
+  // hyrox.com refused most of the burst, and a new race could wait days behind refreshes of known
+  // ones (2026-12-01: four listed races were missing here, about one page a night got through).
+  const toIndex = urls
+    .filter((u) => !existingMap.has(u) || (existingMap.get(u) as string) < staleCutoff)
+    .sort((a, b) => String(existingMap.get(a) || "").localeCompare(String(existingMap.get(b) || "")))
+    .slice(0, INDEX_BATCH_SIZE);
 
   let indexed = 0;
+  let blocked = 0;
+  let first = true;
   for (const url of toIndex) {
     try {
+      if (!first) await pause(HYROX_REQUEST_GAP_MS);
+      first = false;
       const resp = await fetch(url, { headers: HEADERS });
+      if (resp.status === 429 || resp.status === 503) {
+        // Refused: wait a little longer and go on; a run that keeps being refused stops.
+        if (++blocked >= 6) break;
+        await pause(4 * HYROX_REQUEST_GAP_MS);
+        continue;
+      }
       if (!resp.ok) continue;
       const html = await resp.text();
       const m = html.match(/<title>([^<]+)<\/title>/i);
