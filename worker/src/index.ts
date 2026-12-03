@@ -6933,7 +6933,16 @@ function countryLinksHtml(byCountry: Map<string, CountryRaces>, except = "", sch
 /** "All HYROX races in Canada" link for a race page, when its country has a page. */
 function countryLineHtml(ev: DirectoryEvent, byCountry: Map<string, CountryRaces>): string {
   const c = countryOfCity(citySlug(ev.title));
-  return c && byCountry.has(c) ? `<p><a href="/hyrox/${c}">All HYROX races in ${escapeHtml(inCountry(COUNTRIES[c]))}</a></p>` : "";
+  const city = escapeHtml(shortRaceName(ev.title).city);
+  // Local words people in Germany / the Netherlands type (Search Console, Nov 2026:
+  // "termine", "zuschauer tickets", "kalender", "programma"). Text only, titles untouched.
+  const local =
+    c === "germany"
+      ? `<p class="hint" lang="de">HYROX ${city} Termine und Zuschauer Tickets: Datum, Ort und Ticket-Status stehen auf dieser Seite. Mit einer kostenlosen Benachrichtigung erfährst du sofort, wenn der Ticketverkauf startet oder ausverkaufte Tickets wieder da sind.</p>`
+      : c === "netherlands"
+        ? `<p class="hint" lang="nl">HYROX ${city} kalender en tickets: datum, locatie en ticketstatus staan op deze pagina. Het tijdschema (programma) per startgroep maakt HYROX bekend op hyrox.com. Met een gratis melding hoor je direct wanneer de ticketverkoop opent of uitverkochte tickets terugkomen.</p>`
+        : "";
+  return c && byCountry.has(c) ? `${local}<p><a href="/hyrox/${c}">All HYROX races in ${escapeHtml(inCountry(COUNTRIES[c]))}</a></p>` : local;
 }
 
 /** "Waiting for the next edition" plus the country links: the bottom of the homepage and race pages. */
@@ -7000,6 +7009,38 @@ async function countryPage(req: Request, env: Env, slug: string, byCountry: Map<
       `Only on the official HYROX shop (hyrox.com). RoxRaceAlerts is an independent alert service built by a HYROX athlete; we never sell or reserve tickets.`,
     ],
   ];
+  // Questions in the local language, with the words people there type (Search Console, Nov 2026).
+  const localDay = (iso: string, locale: string) =>
+    new Intl.DateTimeFormat(locale, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${iso}T00:00:00Z`));
+  const localList = (locale: string, tba: string) =>
+    g.upcoming.map((e) => `${cityOf(e)} (${e.event_date ? localDay(e.event_date, locale) : tba})`).join(", ");
+  if (slug === "germany") {
+    faq.push(
+      [
+        `HYROX Termine ${season} in Deutschland: wann und wo?`,
+        g.upcoming.length
+          ? `Die nächsten HYROX Rennen in Deutschland: ${localList("de-DE", "Datum folgt")}. Die Liste folgt dem offiziellen Kalender auf hyrox.com und aktualisiert sich von selbst.`
+          : `Gerade ist kein kommendes HYROX Rennen in Deutschland auf hyrox.com gelistet. Mit einer kostenlosen Benachrichtigung auf der Seite deiner Stadt erfährst du sofort, wenn der nächste Termin feststeht.`,
+      ],
+      [
+        `Wo gibt es HYROX Zuschauer Tickets?`,
+        `Zuschauer Tickets gibt es nur im offiziellen HYROX Shop (hyrox.com). Auf der Seite jedes Rennens siehst du, ob sie verfügbar oder ausverkauft sind. Mit einer kostenlosen Benachrichtigung bekommst du eine E-Mail, sobald Tickets wieder verfügbar sind.`,
+      ]
+    );
+  } else if (slug === "netherlands") {
+    faq.push(
+      [
+        `HYROX kalender ${season} Nederland: wanneer en waar?`,
+        g.upcoming.length
+          ? `De volgende HYROX races in Nederland: ${localList("nl-NL", "datum volgt")}. De lijst volgt de officiële kalender op hyrox.com en wordt vanzelf bijgewerkt.`
+          : `Er staat nu geen komende HYROX race in Nederland op hyrox.com. Met een gratis melding op de pagina van je stad hoor je direct wanneer de volgende datum bekend is.`,
+      ],
+      [
+        `Wat is het programma van een HYROX race?`,
+        `Het tijdschema (programma) per startgroep maakt HYROX bekend op hyrox.com. Datum, locatie en ticketstatus van elke race staan hier op de pagina van die race.`,
+      ]
+    );
+  }
   const title = `HYROX ${nameShown} ${season}: Races, Dates & Tickets | RoxRaceAlerts`;
   const description = `Every HYROX race in ${where} for ${season}: ${listWords([...upcomingCities, ...pastCities])}. Dates, venues and live ticket status, with a free alert when tickets go on sale or come back.`;
   const pageUrl = `${env.SITE_URL}/hyrox/${slug}`;
