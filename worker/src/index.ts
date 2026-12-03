@@ -5112,6 +5112,7 @@ async function handleGotTicket(req: Request, env: Env): Promise<Response> {
       <p>We've stopped the alerts for ${what}.</p>
       <form method="POST" action="/feedback">
         <input type="hidden" name="email" value="${escapeHtml(s.email)}">
+        <input type="hidden" name="source" value="got-ticket">
         <label>How did it go? One line helps other athletes trust the alerts (optional)
           <textarea name="message" required rows="3" style="width:100%;padding:10px;font-size:1rem;border:1px solid #ccc;border-radius:6px;box-sizing:border-box;margin-top:6px;font-family:inherit"></textarea>
         </label>
@@ -8791,8 +8792,24 @@ async function handleFeedback(req: Request, env: Env): Promise<Response> {
     }
   }
 
+  // Someone who just got their ticket and wrote how it went is the happiest user we have:
+  // ask them to post the same words on Trustpilot (reviews build trust and a link to the site).
+  if (form.get("source") === "got-ticket") {
+    return page(
+      "Thank you",
+      `<div class="card">
+        <h2>Thank you!</h2>
+        <p>Would you post that on Trustpilot? It takes a minute and helps other athletes find the alerts.</p>
+        <p style="background:#f4f4f4;padding:10px;border-radius:6px">${escapeHtml(message)}</p>
+        <p><a href="${TRUSTPILOT_REVIEW_URL}" target="_blank" rel="noopener" style="display:inline-block;background:#00b67a;color:#fff;padding:12px 18px;border-radius:6px;font-weight:600;text-decoration:none">Write a review on Trustpilot</a></p>
+        <p class="hint">Copy your words above and paste them there.</p>
+      </div>`
+    );
+  }
   return page("Feedback", `<div class="card"><p>Thanks - we've got it.</p></div>`);
 }
+
+const TRUSTPILOT_REVIEW_URL = "https://www.trustpilot.com/evaluate/roxracealerts.com";
 
 /** Read-only log of feedback submitted via /feedback, plus a delete
  * button to clean up spam/duplicates. Private - nothing here is public.
