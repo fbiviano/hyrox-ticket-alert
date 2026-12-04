@@ -38,6 +38,7 @@ export interface Env {
   TELEGRAM_WEBHOOK_SECRET?: string; // header secret Telegram echoes on every webhook call
   STRIPE_SECRET_KEY?: string; // Stripe secret key (sk_test_... in staging); Priority is off without it
   STRIPE_WEBHOOK_SECRET?: string; // signing secret (whsec_...) of the /stripe/webhook endpoint
+  SPECTATOR_PRICE_CENTS?: string; // price test: ticket Priority price for people watching only spectator tickets at a race (e.g. "500"); unset = same as everyone
   PRIORITY_OPEN_TO_ALL?: string; // "1" = every verified subscriber sees the Priority button; unset = admin only
   PRIORITY_FREE_DELAY_MINUTES?: string; // how long free watchers wait after Priority holders; unset/0 = nobody is delayed
   // WhatsApp Cloud API (see sendWhatsAppAlert). All optional: unset = WhatsApp off.
@@ -417,7 +418,7 @@ async function sendDueFreeTicketAlerts(env: Env): Promise<void> {
 /** The "ticket available" alert to one subscriber, on every channel they've set up. */
 async function sendTicketAlert(env: Env, row: any, eventName: string, ticketName: string, link: string, upsellMinutes: number | null = null): Promise<boolean> {
   const myAlertsLink = `${env.SITE_URL}/my-alerts?token=${row.unsubscribe_token}`;
-  const up = upsellMinutes === null ? { html: "", text: "" } : priorityUpsell(env, row.unsubscribe_token, upsellMinutes);
+  const up = upsellMinutes === null ? { html: "", text: "" } : priorityUpsell(env, row.unsubscribe_token, upsellMinutes, ticketCentsFor(env, [ticketName]));
   const unsubLink = `${env.SITE_URL}/unsubscribe?token=${row.unsubscribe_token}`;
   // One tap to say "I got it": stops further alerts for that ticket and tells us the alert worked
   // (after the first month only 2 of 42 buyers had pressed "I bought this" on My alerts).
@@ -921,14 +922,34 @@ const RESOLVE_SCRIPT = `<script>
       if (prioCard) prioCard.classList.toggle('pick-me', over > 0);
     }
   }
+  // Spectator price test: when everything picked (and already watched) at this race is a
+  // spectator ticket, the Priority button and card show the spectator price. The server decides
+  // the real price the same way.
+  var specEl = document.getElementById('specPrice');
+  function checkSpecPrice() {
+    var form = document.getElementById('signupForm');
+    if (!specEl || !form) return;
+    var boxes = out.querySelectorAll('input[name="ticket"]:checked');
+    var names = pickerInfo.watched.slice();
+    for (var i = 0; i < boxes.length; i++) names.push(boxes[i].getAttribute('data-name') || '');
+    var spec = boxes.length > 0;
+    for (var j = 0; j < names.length; j++) if (String(names[j]).toUpperCase().indexOf('SPECTATOR') < 0) spec = false;
+    var from = specEl.getAttribute(spec ? 'data-base' : 'data-spec');
+    var to = specEl.getAttribute(spec ? 'data-spec' : 'data-base');
+    var els = form.querySelectorAll('button[name="priority"][value="1"], .plan.prio h3 span');
+    for (var k = 0; k < els.length; k++) {
+      if (els[k].textContent.indexOf(from) >= 0) els[k].textContent = els[k].textContent.split(from).join(to);
+    }
+  }
   out.addEventListener('change', function(e) {
-    if (e.target && e.target.name === 'ticket') checkFreeLimit();
+    if (e.target && e.target.name === 'ticket') { checkFreeLimit(); checkSpecPrice(); }
   });
   function afterPickerRender(data) {
     pickerInfo = { covered: !!(data && data.covered), watched: (data && data.watched) || [] };
     warnSeen = false;
     if (!pickerInfo.covered) limitStat('picker');
     checkFreeLimit();
+    checkSpecPrice();
   }
 
   async function doFind(url) {
@@ -1339,6 +1360,9 @@ async function renderTicketRows(
   const rows = results || [];
   const purchasedRows = rows.filter((r: any) => r.purchased_at);
   const { active, past } = splitByEventDate(rows.filter((r: any) => !r.purchased_at));
+  // Price of the pass for one race: depends on the ticket types watched there (spectator price test).
+  const racePrice = (eventName: string) =>
+    money(ticketCentsFor(env, rows.filter((x: any) => !x.purchased_at && x.event_name === eventName).map((x: any) => String(x.ticket_name))));
   const render = (rows: any[], emptyMsg?: string, showBuyButton?: boolean) => {
     // Priority belongs to the race, not one ticket: offer it once per race, on its first sold-out row.
     const offered = new Set<string>();
@@ -1354,7 +1378,7 @@ async function renderTicketRows(
             : seasonActive || r.has_priority
               ? `<span class="event-badge presale" title="You're emailed before anyone else when this sells out and comes back">&#9889; ${seasonActive ? "Season Priority" : "Priority"}</span>`
               : priorityOn && r.last_status === "sold_out" && firstOfRace(r)
-                ? priorityForm(token, "ticket", `&#9889; Priority for this race ${PRIORITY_PRICE_LABEL}`, { subscriptionId: r.id })
+                ? priorityForm(token, "ticket", `&#9889; Priority for this race ${racePrice(r.event_name)}`, { subscriptionId: r.id })
                 : ""
         }
         ${
@@ -1566,6 +1590,9 @@ async function handleSignupPage(req: Request, env: Env, previewPartners = false)
     env.FREE_RACE_LIMIT === "1" && !seasonHeld
       ? `<span id="freeLimit" hidden data-left="${freeLeft}" data-max="${FREE_ALERTS}" data-price="${PRIORITY_PRICE_LABEL}"></span>`
       : "";
+  // Spectator price test: both prices, so the picker can show the right one while people tick.
+  const specFlag =
+    offerPriority && spectatorCents(env) ? `<span id="specPrice" hidden data-base="${PRIORITY_PRICE_LABEL}" data-spec="${money(spectatorCents(env))}"></span>` : "";
   const priorityFlag = offerPriority
     ? `<span id="priorityOffer" hidden data-price="${PRIORITY_PRICE_LABEL}" data-choice="${escapeHtml(
         priorityChoiceHtml(
@@ -1604,7 +1631,7 @@ async function handleSignupPage(req: Request, env: Env, previewPartners = false)
                     : `<button type="submit" name="priority" value="0">Add selected ticket(s)</button>`
                 }
               </div>
-            </form>${priorityFlag}${gridFlag}${limitFlag}
+            </form>${priorityFlag}${gridFlag}${limitFlag}${specFlag}
             ${browseSection}
           </div>
           ${faq}
@@ -1652,7 +1679,7 @@ async function handleSignupPage(req: Request, env: Env, previewPartners = false)
                   : `<button type="submit" name="priority" value="0">Subscribe</button>`
               }
             </div>
-          </form>${priorityFlag}${gridFlag}${limitFlag}
+          </form>${priorityFlag}${gridFlag}${limitFlag}${specFlag}
           ${browseSection}
         </div>
         ${faq}
@@ -2752,6 +2779,29 @@ function money(cents: number): string {
 }
 const PRIORITY_PRICE_LABEL = money(PRIORITY_PRICE_CENTS);
 const SEASON_PRICE_LABEL = money(SEASON_PRICE_CENTS);
+// Price test (2026-12-04): a ticket Priority pass costs SPECTATOR_PRICE_CENTS instead of
+// PRIORITY_PRICE_CENTS when every ticket the person watches at that race is a spectator ticket
+// (40% of sales were spectators at $3). Unset = off, everyone pays PRIORITY_PRICE_CENTS.
+function spectatorCents(env: Env): number {
+  const n = Math.round(Number(env.SPECTATOR_PRICE_CENTS));
+  return n >= 50 && n !== PRIORITY_PRICE_CENTS ? n : 0;
+}
+function isSpectatorTicket(name: string): boolean {
+  return String(name).toUpperCase().includes("SPECTATOR");
+}
+/** Price of a ticket Priority pass for someone watching exactly these ticket types at one race. */
+function ticketCentsFor(env: Env, ticketNames: string[]): number {
+  const spec = spectatorCents(env);
+  return spec && ticketNames.length > 0 && ticketNames.every(isSpectatorTicket) ? spec : PRIORITY_PRICE_CENTS;
+}
+/** Same, from what the subscriber already watches at that race plus what they are adding now. */
+async function ticketPriorityCents(env: Env, subscriberId: number, eventName: string, adding: string[] = []): Promise<number> {
+  if (!spectatorCents(env)) return PRIORITY_PRICE_CENTS;
+  const { results } = await env.DB.prepare("SELECT ticket_name FROM subscriptions WHERE subscriber_id = ? AND event_name = ? AND purchased_at IS NULL")
+    .bind(subscriberId, eventName)
+    .all<any>();
+  return ticketCentsFor(env, [...(results || []).map((r: any) => String(r.ticket_name)), ...adding]);
+}
 const SEASON_END_LABEL = new Date(`${SEASON_VALID_UNTIL}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
 /** SQL: does subscriber `subCol` hold a season pass that is still valid? */
@@ -2905,7 +2955,7 @@ function handleTermsPage(env: Env): Response {
       <ul>
         <li><b>What you get:</b> when we detect the change you're watching, your alert goes out first; free subscribers watching the same thing get theirs a few minutes later. ${whatsappIncluded(env)}</li>
         ${whatsappLive(env) ? "" : "<li><b>WhatsApp:</b> add your number at checkout or on My alerts and we'll send you one WhatsApp message to switch it on (reply START). Until it's on for your number, your Priority alerts come by email.</li>"}
-        <li><b>Prices:</b> ${PRIORITY_PRICE_LABEL} for one race or one ticket watch (that event only), or ${SEASON_PRICE_LABEL} for everything you watch until ${SEASON_END_LABEL}. One-off payments in US dollars, charged by Stripe. No subscription, nothing renews.</li>
+        <li><b>Prices:</b> ${PRIORITY_PRICE_LABEL} for one race or one ticket watch (that event only${spectatorCents(env) ? `; ${money(spectatorCents(env))} when you watch only spectator tickets there` : ""}), or ${SEASON_PRICE_LABEL} for everything you watch until ${SEASON_END_LABEL}. One-off payments in US dollars, charged by Stripe. No subscription, nothing renews.</li>
         <li><b>What it isn't:</b> Priority speeds up your alert. It doesn't reserve, hold or guarantee a ticket, and we never sell tickets.</li>
       </ul>
       <h2>Refunds</h2>
@@ -3012,12 +3062,12 @@ function racePriorityItem(env: Env, race: { event_url: string; event_title: stri
   };
 }
 
-function ticketPriorityItem(env: Env, eventName: string): PriorityItem {
+function ticketPriorityItem(env: Env, eventName: string, cents = PRIORITY_PRICE_CENTS): PriorityItem {
   return {
-    cents: PRIORITY_PRICE_CENTS,
+    cents,
     name: `Priority alerts: ${eventName}`.slice(0, 200),
     description: `Get an email before anyone else when sold-out tickets for this event come back. ${whatsappIncluded(env)} One-off payment, this event only.`,
-    metadata: { event_name: String(eventName).slice(0, 480) },
+    metadata: { event_name: String(eventName).slice(0, 480), cents: String(cents) },
   };
 }
 
@@ -3039,11 +3089,13 @@ const SEASON_BUTTON_LABEL = `All races this season - ${SEASON_PRICE_LABEL}`;
 async function seasonPriceFor(env: Env, subscriberId: number | null | undefined): Promise<number> {
   if (!subscriberId) return SEASON_PRICE_CENTS;
   const paid = await env.DB.prepare(
-    "SELECT 1 AS x WHERE EXISTS(SELECT 1 FROM race_priority WHERE subscriber_id = ?1 AND amount_cents > 0) OR EXISTS(SELECT 1 FROM ticket_priority WHERE subscriber_id = ?1 AND amount_cents > 0)"
+    "SELECT MAX(c) AS c FROM (SELECT MAX(amount_cents) AS c FROM race_priority WHERE subscriber_id = ?1 UNION ALL SELECT MAX(amount_cents) FROM ticket_priority WHERE subscriber_id = ?1)"
   )
     .bind(subscriberId)
     .first<any>();
-  return paid ? SEASON_PRICE_CENTS - PRIORITY_PRICE_CENTS : SEASON_PRICE_CENTS;
+  // Their biggest single payment comes off (a $5 spectator pass counts in full); Stripe's minimum charge is $0.50.
+  const off = Number(paid?.c) || 0;
+  return off > 0 ? Math.max(50, SEASON_PRICE_CENTS - off) : SEASON_PRICE_CENTS;
 }
 
 function seasonButtonLabel(cents: number): string {
@@ -3155,7 +3207,7 @@ async function handlePriorityCheckout(req: Request, env: Env): Promise<Response>
     const sub = await env.DB.prepare("SELECT event_name FROM subscriptions WHERE id = ? AND subscriber_id = ? AND purchased_at IS NULL").bind(subId, s.id).first<any>();
     if (!sub) return notAvailable();
     if (await ownsTicketPriority(env, s.id, sub.event_name)) return backToMyAlerts;
-    item = ticketPriorityItem(env, sub.event_name);
+    item = ticketPriorityItem(env, sub.event_name, await ticketPriorityCents(env, s.id, sub.event_name));
   } else if (kind === "season") {
     item = seasonPriorityItem(env, await seasonPriceFor(env, s.id));
   } else {
@@ -3308,7 +3360,9 @@ async function handlePriorityFinish(req: Request, env: Env): Promise<Response> {
 
   let item: PriorityItem | null = null;
   if (r.kind === "season") item = seasonPriorityItem(env, await seasonPriceFor(env, s.id));
-  else if (r.kind === "ticket" && meta.event_name) item = ticketPriorityItem(env, String(meta.event_name));
+  // Same price as the checkout they left (kept in its metadata), while the spectator price is still on.
+  else if (r.kind === "ticket" && meta.event_name)
+    item = ticketPriorityItem(env, String(meta.event_name), spectatorCents(env) && Number(meta.cents) === spectatorCents(env) ? spectatorCents(env) : PRIORITY_PRICE_CENTS);
   else if (r.kind === "race" && meta.event_url) {
     const race = await env.DB.prepare("SELECT event_url, event_title, resolved FROM sale_watch WHERE event_url = ?").bind(String(meta.event_url)).first<any>();
     if (race) item = racePriorityItem(env, race);
@@ -4583,8 +4637,12 @@ async function pendingCheckoutItem(env: Env, p: any, choice: string): Promise<{ 
   if (choice === "season") {
     pick = { kind: "season", item: seasonPriorityItem(env, await seasonPriceFor(env, Number(p.subscriber_id))) };
   } else if (p.kind === "ticket" && Array.isArray(payload)) {
-    const first = payload.map((v: any) => decodeTicket(String(v))).find(Boolean);
-    if (first) pick = { kind: "ticket", item: ticketPriorityItem(env, first.event_name) };
+    const picked = payload.map((v: any) => decodeTicket(String(v))).filter(Boolean) as any[];
+    const first = picked[0];
+    if (first) {
+      const adding = picked.filter((t) => t.event_name === first.event_name).map((t) => String(t.ticket_name));
+      pick = { kind: "ticket", item: ticketPriorityItem(env, first.event_name, await ticketPriorityCents(env, Number(p.subscriber_id), first.event_name, adding)) };
+    }
   } else if (p.kind === "race" && payload?.event_url) {
     const race = await env.DB.prepare("SELECT event_url, event_title FROM sale_watch WHERE event_url = ?").bind(String(payload.event_url)).first<any>();
     if (race) pick = { kind: "race", item: racePriorityItem(env, race) };
@@ -4635,6 +4693,7 @@ async function handleFreeLimitPage(req: Request, env: Env): Promise<Response> {
   const confirmNote = who && !who.verified ? `<p>Alerts to this address are paused because an email to it bounced. Add your alert again with the right address.</p>` : "";
   const race = shortRaceName(pendingRaceName(p)).name || pendingRaceName(p);
   const seasonCents = await seasonPriceFor(env, Number(p.subscriber_id));
+  const oneCents = (await pendingCheckoutItem(env, p, "one"))?.item.cents || PRIORITY_PRICE_CENTS;
   const btn = (choice: string, label: string) =>
     `<form method="POST" action="/free-limit/checkout" style="display:inline-block;margin:0 8px 8px 0"><input type="hidden" name="p" value="${escapeHtml(id)}"><input type="hidden" name="choice" value="${choice}"><button type="submit">${label}</button></form>`;
   return page(
@@ -4647,7 +4706,7 @@ async function handleFreeLimitPage(req: Request, env: Env): Promise<Response> {
           ? `<p>Your free alerts are already in use: <b>${escapeHtml(current.join(", "))}</b>. To also watch <b>${escapeHtml(pendingWhat(p))}</b>:</p>`
           : `<p>You picked several ticket types: <b>${escapeHtml(pendingWhat(p))}</b>. Free alerts cover ${FREE_ALERTS}. To watch them all:</p>`
       }
-      <p>${btn("one", `&#9889; Priority for ${escapeHtml(race)} - ${PRIORITY_PRICE_LABEL}`)}${btn("season", `&#9889; Season Priority - all races - ${money(seasonCents)}`)}</p>
+      <p>${btn("one", `&#9889; Priority for ${escapeHtml(race)} - ${money(oneCents)}`)}${btn("season", `&#9889; Season Priority - all races - ${money(seasonCents)}`)}</p>
       <p class="consent">Priority alerts you before everyone else, WhatsApp included. One-off payment, no subscription. It speeds up your alerts; it doesn't reserve or guarantee a ticket. <a href="/terms">Terms &amp; refunds</a></p>
       <p>Priority for ${escapeHtml(race)} covers every ticket type at that race.</p>
       <p>${current.length ? `Or swap for free: remove one of your current alerts in <a href="/my-alerts">My alerts</a>, then add the one you want again.` : `Or <a href="javascript:history.back()">go back</a> and pick up to ${FREE_ALERTS} - free.`}</p>
@@ -4722,7 +4781,8 @@ async function handleSubscribe(req: Request, env: Env): Promise<Response> {
     if (choice === "season") {
       pick = { kind: "season", item: seasonPriorityItem(env, await seasonPriceFor(env, subscriber.id)) };
     } else if (!(await ownsTicketPriority(env, subscriber.id, first.event_name))) {
-      pick = { kind: "ticket", item: ticketPriorityItem(env, first.event_name) };
+      const adding = (ticketValues.map(decodeTicket).filter(Boolean) as any[]).filter((t) => t.event_name === first.event_name).map((t) => String(t.ticket_name));
+      pick = { kind: "ticket", item: ticketPriorityItem(env, first.event_name, await ticketPriorityCents(env, subscriber.id, first.event_name, adding)) };
     }
     // What they picked, so the Stripe payments list shows it (Description column).
     if (pick) {
@@ -5417,12 +5477,12 @@ async function checkSaleWatches(env: Env): Promise<void> {
 /** Box added to a free subscriber's alert email, once Priority is on sale: how much earlier Priority
  * members were told (only when they really were - minutesBehind 0 means nobody was ahead) and the
  * way to get it. */
-function priorityUpsell(env: Env, token: string, minutesBehind: number): { html: string; text: string } {
+function priorityUpsell(env: Env, token: string, minutesBehind: number, cents = PRIORITY_PRICE_CENTS): { html: string; text: string } {
   if (!priorityPublic(env)) return { html: "", text: "" };
   const link = `${env.SITE_URL}/my-alerts?token=${token}`;
   const lead =
     minutesBehind > 0 ? `Priority members got this alert ${minutesBehind} minute${minutesBehind === 1 ? "" : "s"} before you.` : "Want to be first next time?";
-  const pitch = `Priority alerts reach you the instant we spot a change - before everyone else - plus WhatsApp notifications. ${PRIORITY_PRICE_LABEL} per race.`;
+  const pitch = `Priority alerts reach you the instant we spot a change - before everyone else - plus WhatsApp notifications. ${money(cents)} per race.`;
   return {
     html: `<p style="background:#fff6e0;border:1px solid #f0c36d;border-radius:8px;padding:10px 12px">&#9889; <b>${lead}</b> ${pitch} <a href="${link}">Get Priority</a></p>`,
     text: `\n\n⚡ ${lead} ${pitch} Get Priority: ${link}`,
@@ -8231,7 +8291,7 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
       <p>Each athlete brings on average one or two supporters, and Saturday is the busiest day everywhere. At the biggest races the spectator allocation for the popular days goes within days of the athlete tickets. Like every other ticket, spectator tickets <b>come back</b> when people's plans change, usually without any announcement.</p>
       <h2>How to get one when they're sold out</h2>
       <ol><li><b>Watch the exact day.</b> Spectator tickets are per day: watch the day your athlete races, not just the race.</li>
-      <li><b>Set a free alert.</b> RoxRaceAlerts checks the official shop around the clock and tells you the moment a spectator ticket for that day is available again. Email and Telegram are free; Priority (${PRIORITY_PRICE_LABEL}, one-off) alerts you first, also on WhatsApp.</li>
+      <li><b>Set a free alert.</b> RoxRaceAlerts checks the official shop around the clock and tells you the moment a spectator ticket for that day is available again. Email and Telegram are free; Priority (${money(spectatorCents(env) || PRIORITY_PRICE_CENTS)}, one-off) alerts you first, also on WhatsApp.</li>
       <li><b>Buy fast, on the official shop only.</b> A returned ticket can be gone within the hour. Never pay strangers in Facebook groups.</li></ol>
       <p><a href="/"><button type="button">Set a free spectator-ticket alert</button></a></p>
     </div>

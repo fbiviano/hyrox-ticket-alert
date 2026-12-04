@@ -115,6 +115,9 @@ ADMIN_EMAIL = "test@example.com"
 PRIORITY_FREE_DELAY_MINUTES = "1"
 # Staging only: offer Priority to every visitor (production keeps it admin-only until launch).
 PRIORITY_OPEN_TO_ALL = "1"
+# Price test (2026-12-04), staging only until the go-ahead: Priority costs $5 instead of $3 for
+# people who watch only spectator tickets at a race. Remove the line to switch it off.
+SPECTATOR_PRICE_CENTS = "500"
 # New category-by-day ticket picker, staging only until confirmed.
 TICKET_GRID = "1"
 # Emails are written to email_log as "dry run" instead of being sent - staging never mails anyone.
