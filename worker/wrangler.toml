@@ -41,6 +41,9 @@ PRIORITY_FREE_DELAY_MINUTES = "3"
 SCHEDULER_AUTOSTART = "1"
 # Priority offers for every visitor (live Stripe checkout verified 2026-10-26).
 PRIORITY_OPEN_TO_ALL = "1"
+# Price test, live since 2026-12-04: Priority costs $5 instead of $3 for people who watch only
+# spectator tickets at a race. Remove the line (and deploy) to switch it off.
+SPECTATOR_PRICE_CENTS = "500"
 # Day -> category ticket picker.
 TICKET_GRID = "1"
 
