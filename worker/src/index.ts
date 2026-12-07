@@ -51,6 +51,7 @@ export interface Env {
   WHATSAPP_APP_ID?: string; // the Meta app's id (not secret)
   WHATSAPP_OPEN_TO_ALL?: string; // "1" = every verified subscriber may link; unset = admin only
   WA_INVITE_KEY?: string; // temporary secret for the one-off /admin/whatsapp/invite-waitlist email
+  RESEND_RECEIPT_KEY?: string; // temporary secret for /admin/resend-priority-receipt (set only while a receipt needs resending)
   FREE_RACE_LIMIT?: string; // "1" = free users get FREE_ALERTS alerts (ticket types or races); more needs Priority (see mayAddFree)
   GSC_KEY?: string; // Google service-account key (JSON) with read access to Search Console - SEO report
   BING_API_KEY?: string; // Bing Webmaster Tools API key - SEO report
@@ -10520,6 +10521,27 @@ const worker = {
           return jsonResponse({ ok: true, left: await updateEmailPending(env, value.started_at) });
         }
         return jsonResponse({ error: "action must be preview or start" }, 400);
+      }
+      if (url.pathname === "/admin/resend-priority-receipt" && req.method === "POST") {
+        // Sends the "Priority is on" email again to ONE buyer whose receipt never went out (2026-12-06:
+        // Resend's daily quota refused it). Uses their latest purchase. Off unless the temporary key is set.
+        if (!env.RESEND_RECEIPT_KEY || (req.headers.get("Authorization") || "") !== `Bearer ${env.RESEND_RECEIPT_KEY}`) return new Response("Unauthorized", { status: 401 });
+        const s = await env.DB.prepare("SELECT id FROM subscribers WHERE lower(email) = ?").bind((url.searchParams.get("email") || "").trim().toLowerCase()).first<any>();
+        if (!s) return jsonResponse({ error: "no such subscriber" }, 404);
+        const last = await env.DB.prepare(
+          `SELECT kind, what FROM (
+             SELECT 'race' AS kind, event_title AS what, created_at FROM race_priority WHERE subscriber_id = ?1
+             UNION ALL SELECT 'ticket', event_name, created_at FROM ticket_priority WHERE subscriber_id = ?1
+             UNION ALL SELECT 'season', season, created_at FROM season_pass WHERE subscriber_id = ?1
+           ) ORDER BY created_at DESC LIMIT 1`
+        )
+          .bind(s.id)
+          .first<any>();
+        if (!last) return jsonResponse({ error: "no Priority purchase for that subscriber" }, 404);
+        const what =
+          last.kind === "season" ? "every race you watch this season" : last.kind === "ticket" ? shortRaceName(String(last.what)).name : raceNameParts(String(last.what)).name;
+        await sendPriorityReceipt(env, s.id, what);
+        return jsonResponse({ ok: true, kind: last.kind, what });
       }
       if (url.pathname === "/admin/heartbeat-test" && req.method === "POST") {
         // Same write the scheduled handler does, over HTTP: tells "cron never invoked" apart from
