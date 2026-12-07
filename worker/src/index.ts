@@ -9277,6 +9277,14 @@ function revenueChartHtml(sales: RevenueSale[], spectatorPriceCents: number, now
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const labelOf = (key: string) =>
     byMonth ? `${MONTHS[Number(key.slice(5, 7)) - 1]} ${key.slice(2, 4)}` : `${Number(key.slice(8, 10))} ${MONTHS[Number(key.slice(5, 7)) - 1]}`;
+  // Full wording for the tooltip and table: "30 Nov - 6 Dec" (Monday to Sunday); the running period says so.
+  const rangeOf = (key: string, running: boolean) => {
+    if (running) return byMonth ? "This month so far" : `This week so far (since Mon ${labelOf(key)})`;
+    if (byMonth) return labelOf(key);
+    const end = new Date(`${key}T00:00:00Z`);
+    end.setUTCDate(end.getUTCDate() + 6);
+    return `${labelOf(key)} – ${labelOf(end.toISOString().slice(0, 10))}`;
+  };
 
   // Every week/month from the first sale to now, so quiet periods show as gaps.
   const buckets: { key: string; total: number; n: number; seg: Record<string, number> }[] = [];
@@ -9315,7 +9323,11 @@ function revenueChartHtml(sales: RevenueSale[], spectatorPriceCents: number, now
   const barW = Math.max(4, Math.min(30, band * 0.62));
   const y = (c: number) => T + plotH - (c / top) * plotH;
   const every = Math.ceil(buckets.length / 9);
-  const unit = byMonth ? "Month" : "Week of";
+  const unit = byMonth ? "Month" : "Week (Mon–Sun)";
+  const lastI = buckets.length - 1;
+  // Under the bars: the full range when there is room, else just the Monday; the last bar is the running one.
+  const axisOf = (key: string, i: number) =>
+    i === lastI ? (byMonth ? "This month" : "This week") : !byMonth && buckets.length <= 8 ? rangeOf(key, false) : labelOf(key);
   let svg = "";
   for (let v = 0; v <= top; v += step) {
     svg += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${v ? "#e7e7e7" : "#bbb"}" stroke-width="1"/>
@@ -9335,10 +9347,10 @@ function revenueChartHtml(sales: RevenueSale[], spectatorPriceCents: number, now
       const r = j === present.length - 1 ? Math.min(4, h / 2, barW / 2) : 0; // round only the top end
       rects += `<path d="M${x} ${y1 + h - gap}V${y1 + r}q0 ${-r} ${r} ${-r}h${barW - 2 * r}q${r} 0 ${r} ${r}V${y1 + h - gap}z" fill="${s.color}"/>`;
     });
-    const tip = `${unit} ${labelOf(b.key)}: ${money(b.total)} from ${b.n} sale(s)${present.map((s) => `\n${s.label}: ${money(b.seg[s.key])}`).join("")}`;
+    const tip = `${rangeOf(b.key, i === lastI)}: ${money(b.total)} from ${b.n} sale(s)${present.map((s) => `\n${s.label}: ${money(b.seg[s.key])}`).join("")}`;
     svg += `<g><title>${escapeHtml(tip)}</title><rect x="${L + band * i}" y="${T}" width="${band}" height="${plotH}" fill="transparent"/>${rects}
       ${b.total && buckets.length <= 14 ? `<text x="${cx}" y="${y(b.total) - 5}" text-anchor="middle" font-size="11" fill="#333">${money(b.total)}</text>` : ""}
-      ${i % every === 0 ? `<text x="${cx}" y="${H - 7}" text-anchor="middle" font-size="11" fill="#777">${labelOf(b.key)}</text>` : ""}</g>`;
+      ${i % every === 0 || i === lastI ? `<text x="${cx}" y="${H - 7}" text-anchor="middle" font-size="${buckets.length > 6 ? 10 : 11}" fill="${i === lastI ? "#333" : "#777"}"${i === lastI ? ' font-weight="600"' : ""}>${escapeHtml(axisOf(b.key, i))}</text>` : ""}</g>`;
   });
 
   const legend = REVENUE_SEGMENTS.map(
@@ -9351,13 +9363,13 @@ function revenueChartHtml(sales: RevenueSale[], spectatorPriceCents: number, now
         .reverse()
         .map(
           (b) =>
-            `<tr style="border-top:1px solid #eee"><td>${labelOf(b.key)}</td>${REVENUE_SEGMENTS.map((s) => `<td align="right">${b.seg[s.key] ? money(b.seg[s.key]) : "-"}</td>`).join("")}<td align="right"><b>${money(b.total)}</b></td></tr>`
+            `<tr style="border-top:1px solid #eee"><td>${escapeHtml(rangeOf(b.key, b === buckets[lastI]))}</td>${REVENUE_SEGMENTS.map((s) => `<td align="right">${b.seg[s.key] ? money(b.seg[s.key]) : "-"}</td>`).join("")}<td align="right"><b>${money(b.total)}</b></td></tr>`
         )
         .join("")}</table></div></details>`;
   return `<h3>Revenue per ${byMonth ? "month" : "week"}, by what was bought</h3>
     <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Revenue per ${byMonth ? "month" : "week"} by segment" style="width:100%;height:auto;font-family:inherit">${svg}</svg>
     ${legend}
-    <p><small>Before Stripe fees. Weeks start on Monday; the last bar is the week still running. Point at a bar for its split. "Spectators" = ticket passes from people who watch only spectator tickets at that race.</small></p>
+    <p><small>Before Stripe fees. Each bar is one week, Monday to Sunday. The last bar is this week so far, so compare it with the others only once Sunday is over. Point at a bar for its split. "Spectators" = ticket passes from people who watch only spectator tickets at that race.</small></p>
     ${table}`;
 }
 
