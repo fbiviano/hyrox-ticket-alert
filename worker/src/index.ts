@@ -8465,12 +8465,30 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
       .all<any>();
     const soldOutRaces = (spec || []).filter((r: any) => Number(r.sold) > 0);
     const { results: sundayRows } = await env.DB.prepare(
-      `SELECT DISTINCT event_name FROM community_tickets WHERE upper(ticket_name) LIKE '%SPECTATOR%' AND upper(ticket_name) LIKE '%SUNDAY%' AND last_status = 'sold_out'
-       AND (event_date IS NULL OR event_date >= ? OR ${raceRunningSql("shop_url")}) ORDER BY event_date LIMIT 6`
+      `SELECT event_name, ticket_name, shop_url FROM community_tickets WHERE upper(ticket_name) LIKE '%SPECTATOR%' AND upper(ticket_name) LIKE '%SUNDAY%' AND last_status = 'sold_out'
+       AND upper(ticket_name) NOT LIKE '%CHILD%' AND upper(ticket_name) NOT LIKE '%U12%'
+       AND (event_date IS NULL OR event_date >= ? OR ${raceRunningSql("shop_url")}) ORDER BY event_date`
     )
       .bind(todayIso())
       .all<any>();
-    const sundaySold = (sundayRows || []).map((r: any) => shortRaceName(r.event_name).name);
+    // A ticket the shop has switched off reads as sold out in community_tickets (Verona, Milan: never
+    // released). The shop's spectator snapshot knows the difference, so those are left out.
+    const { results: sundaySnaps } = await env.DB.prepare("SELECT key, value FROM kv_meta WHERE substr(key, 1, 10) = 'spectator:'")
+      .all<any>()
+      .catch(() => ({ results: [] as any[] }));
+    const switchedOff = new Set<string>();
+    for (const r of sundaySnaps || []) {
+      try {
+        for (const [n, st] of (JSON.parse(r.value) as SpectatorSnapshot).tickets) if (st === "off") switchedOff.add(`${r.key}|${n}`);
+      } catch {}
+    }
+    const sundaySold = [
+      ...new Set(
+        (sundayRows || [])
+          .filter((r: any) => !switchedOff.has(`${SPECTATOR_KEY}${String(r.shop_url || "").split("?")[0]}|${r.ticket_name}`))
+          .map((r: any) => shortRaceName(r.event_name).name)
+      ),
+    ].slice(0, 6);
     const sundayAnswer = `${sundaySold.length ? `Right now the Sunday spectator ticket is sold out at ${sundaySold.join(", ")}. ` : ""}${SUNDAY_LINE} At most races Sunday is the most wanted spectator day, so it tends to go first. A sold-out Sunday ticket comes back when someone's plans change, without notice: set a free alert on the Sunday ticket and we tell you the moment one is available. Buy only in the official HYROX shop.`;
     const description = "Do HYROX spectator tickets sell out? Yes, at the big races. Who needs one, what they cost, kids, buying at the door, and how to get alerted when sold-out spectator tickets come back.";
     const sellOutAnswer = `Yes, at the biggest races. ${soldOutRaces.length ? `Right now spectator tickets are sold out at ${soldOutRaces.slice(0, 3).map((r: any) => shortRaceName(r.event_name).name).join(", ")}${soldOutRaces.length > 3 ? " and more" : ""}.` : `Venues have limited space. ${SUNDAY_LINE}`} Like athlete tickets, they come back when plans change, so a free alert on the day you need is worth setting.`;
