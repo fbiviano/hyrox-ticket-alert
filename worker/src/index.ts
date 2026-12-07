@@ -9272,7 +9272,7 @@ function revenueChartHtml(sales: RevenueSale[], spectatorPriceCents: number, now
   };
   // Product actually bought, for the "what sells most" list.
   const productOf = (s: RevenueSale) =>
-    s.kind === "season" ? "Season pass" : s.kind === "ticket" && spectatorPriceCents > 0 && s.amount_cents === spectatorPriceCents ? "Spectator pass" : "Single pass (one race or its tickets)";
+    s.kind === "season" ? "Season pass" : s.kind === "ticket" && segOf(s) === "spectator" ? "Spectator pass (spectator tickets only)" : "Single pass (one race or its athlete tickets)";
   const parse = (t: string) => new Date(`${String(t).replace(" ", "T")}Z`);
   const weekStart = (d: Date) => {
     const x = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
@@ -9381,7 +9381,7 @@ function revenueChartHtml(sales: RevenueSale[], spectatorPriceCents: number, now
           `<div class="arow"><span>${escapeHtml(name)} <small>&middot; ${[...p.prices].sort((a, b) => b - a).map(money).join(" / ")} &middot; ${p.n} sale(s) &middot; ${Math.round((p.cents / grand) * 100)}%</small></span><b>${money(p.cents)}</b><div class="bar"><span style="width:${Math.round((p.cents / prodMax) * 100)}%"></span></div></div>`
       )
       .join("")}
-    <p><small>The same sales as above, split by the product paid for instead of by who bought it.</small></p>`;
+    <p><small>The same sales as above, split by the product paid for. Where two prices show, the price changed (spectator pass: $3 until 4 Dec 2026, then $5) or it was a cheaper upgrade.</small></p>`;
   const table = `<details style="margin-top:8px"><summary><small>Show the numbers as a table</small></summary><div style="overflow-x:auto"><table class="admin-table" style="width:100%;font-size:0.85rem;border-collapse:collapse">
       <tr><th align="left">${unit}</th>${SEGS.map((s) => `<th align="right">${s.label}</th>`).join("")}<th align="right">Total</th></tr>
       ${[...buckets]
