@@ -9246,6 +9246,121 @@ async function handleSubscribersAdminPage(req: Request, env: Env): Promise<Respo
  * watch, marking a race watch as bought, or unsubscribing deletes the row,
  * and nothing records email opens/clicks. Treat "bought" as the one real
  * value signal available. */
+// Revenue chart on /admin/analytics: Priority sales per week (per month once there are more
+// than 26 weeks), stacked by what was bought. A ticket pass counts as "spectator" when every
+// ticket the buyer watches at that race is a spectator ticket (same rule as the price test);
+// if their watches are gone, the spectator price paid decides.
+const REVENUE_SEGMENTS = [
+  { key: "spectator", label: "Ticket watch: spectators", color: "#257de0" },
+  { key: "athlete", label: "Ticket watch: athletes", color: "#f47230" },
+  { key: "race", label: "Race watch", color: "#00b894" },
+  { key: "season", label: "Season pass", color: "#f2a600" },
+] as const;
+type RevenueSale = { kind: string; amount_cents: number; created_at: string; spec: number; watches: number };
+function revenueChartHtml(sales: RevenueSale[], spectatorPriceCents: number, now = new Date()): string {
+  if (!sales.length) return "<p><small>No sales yet, so no revenue chart.</small></p>";
+  const segOf = (s: RevenueSale) =>
+    s.kind !== "ticket"
+      ? s.kind
+      : (s.watches > 0 ? s.spec === s.watches : spectatorPriceCents > 0 && s.amount_cents === spectatorPriceCents)
+        ? "spectator"
+        : "athlete";
+  const parse = (t: string) => new Date(`${String(t).replace(" ", "T")}Z`);
+  const weekStart = (d: Date) => {
+    const x = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+    x.setUTCDate(x.getUTCDate() - ((x.getUTCDay() + 6) % 7)); // Monday
+    return x;
+  };
+  const first = sales.reduce((m, s) => (s.created_at < m ? s.created_at : m), sales[0].created_at);
+  const byMonth = (weekStart(now).getTime() - weekStart(parse(first)).getTime()) / (7 * 86400_000) + 1 > 26;
+  const keyOf = (d: Date) => (byMonth ? d.toISOString().slice(0, 7) : weekStart(d).toISOString().slice(0, 10));
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const labelOf = (key: string) =>
+    byMonth ? `${MONTHS[Number(key.slice(5, 7)) - 1]} ${key.slice(2, 4)}` : `${Number(key.slice(8, 10))} ${MONTHS[Number(key.slice(5, 7)) - 1]}`;
+
+  // Every week/month from the first sale to now, so quiet periods show as gaps.
+  const buckets: { key: string; total: number; n: number; seg: Record<string, number> }[] = [];
+  const cur = byMonth ? new Date(Date.UTC(parse(first).getUTCFullYear(), parse(first).getUTCMonth(), 1)) : weekStart(parse(first));
+  while (cur <= now) {
+    buckets.push({ key: keyOf(cur), total: 0, n: 0, seg: {} });
+    if (byMonth) cur.setUTCMonth(cur.getUTCMonth() + 1);
+    else cur.setUTCDate(cur.getUTCDate() + 7);
+  }
+  const idx = new Map(buckets.map((b, i) => [b.key, i]));
+  const segTotal: Record<string, number> = {};
+  const segCount: Record<string, number> = {};
+  let grand = 0;
+  for (const s of sales) {
+    const b = buckets[idx.get(keyOf(parse(s.created_at))) ?? -1];
+    if (!b) continue;
+    const k = segOf(s);
+    b.seg[k] = (b.seg[k] || 0) + s.amount_cents;
+    b.total += s.amount_cents;
+    b.n += 1;
+    segTotal[k] = (segTotal[k] || 0) + s.amount_cents;
+    segCount[k] = (segCount[k] || 0) + 1;
+    grand += s.amount_cents;
+  }
+
+  // Axis: 3-5 round dollar steps.
+  const maxC = Math.max(...buckets.map((b) => b.total), 100);
+  const rough = maxC / 4;
+  const pow = Math.pow(10, Math.floor(Math.log10(rough)));
+  const step = [1, 2, 5, 10].map((m) => m * pow).find((v) => v >= rough) || 10 * pow;
+  const top = Math.ceil(maxC / step) * step;
+
+  const W = 640, H = 230, L = 44, R = 8, T = 18, B = 24;
+  const plotW = W - L - R, plotH = H - T - B;
+  const band = plotW / buckets.length;
+  const barW = Math.max(4, Math.min(30, band * 0.62));
+  const y = (c: number) => T + plotH - (c / top) * plotH;
+  const every = Math.ceil(buckets.length / 9);
+  const unit = byMonth ? "Month" : "Week of";
+  let svg = "";
+  for (let v = 0; v <= top; v += step) {
+    svg += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${v ? "#e7e7e7" : "#bbb"}" stroke-width="1"/>
+      <text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="#777">${money(v)}</text>`;
+  }
+  buckets.forEach((b, i) => {
+    const cx = L + band * i + band / 2;
+    const x = cx - barW / 2;
+    let acc = 0;
+    let rects = "";
+    const present = REVENUE_SEGMENTS.filter((s) => b.seg[s.key]);
+    present.forEach((s, j) => {
+      const y1 = y(acc + b.seg[s.key]);
+      const h = y(acc) - y1;
+      acc += b.seg[s.key];
+      const gap = j > 0 && h > 3 ? 2 : 0; // 2px white gap between stacked parts
+      const r = j === present.length - 1 ? Math.min(4, h / 2, barW / 2) : 0; // round only the top end
+      rects += `<path d="M${x} ${y1 + h - gap}V${y1 + r}q0 ${-r} ${r} ${-r}h${barW - 2 * r}q${r} 0 ${r} ${r}V${y1 + h - gap}z" fill="${s.color}"/>`;
+    });
+    const tip = `${unit} ${labelOf(b.key)}: ${money(b.total)} from ${b.n} sale(s)${present.map((s) => `\n${s.label}: ${money(b.seg[s.key])}`).join("")}`;
+    svg += `<g><title>${escapeHtml(tip)}</title><rect x="${L + band * i}" y="${T}" width="${band}" height="${plotH}" fill="transparent"/>${rects}
+      ${b.total && buckets.length <= 14 ? `<text x="${cx}" y="${y(b.total) - 5}" text-anchor="middle" font-size="11" fill="#333">${money(b.total)}</text>` : ""}
+      ${i % every === 0 ? `<text x="${cx}" y="${H - 7}" text-anchor="middle" font-size="11" fill="#777">${labelOf(b.key)}</text>` : ""}</g>`;
+  });
+
+  const legend = REVENUE_SEGMENTS.map(
+    (s) =>
+      `<div class="arow"><span><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${s.color};margin-right:7px"></i>${s.label} <small>&middot; ${segCount[s.key] || 0} sale(s) &middot; ${grand ? Math.round(((segTotal[s.key] || 0) / grand) * 100) : 0}%</small></span><b>${money(segTotal[s.key] || 0)}</b></div>`
+  ).join("");
+  const table = `<details style="margin-top:8px"><summary><small>Show the numbers as a table</small></summary><div style="overflow-x:auto"><table class="admin-table" style="width:100%;font-size:0.85rem;border-collapse:collapse">
+      <tr><th align="left">${unit}</th>${REVENUE_SEGMENTS.map((s) => `<th align="right">${s.label}</th>`).join("")}<th align="right">Total</th></tr>
+      ${[...buckets]
+        .reverse()
+        .map(
+          (b) =>
+            `<tr style="border-top:1px solid #eee"><td>${labelOf(b.key)}</td>${REVENUE_SEGMENTS.map((s) => `<td align="right">${b.seg[s.key] ? money(b.seg[s.key]) : "-"}</td>`).join("")}<td align="right"><b>${money(b.total)}</b></td></tr>`
+        )
+        .join("")}</table></div></details>`;
+  return `<h3>Revenue per ${byMonth ? "month" : "week"}, by what was bought</h3>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Revenue per ${byMonth ? "month" : "week"} by segment" style="width:100%;height:auto;font-family:inherit">${svg}</svg>
+    ${legend}
+    <p><small>Before Stripe fees. Weeks start on Monday; the last bar is the week still running. Point at a bar for its split. "Spectators" = ticket passes from people who watch only spectator tickets at that race.</small></p>
+    ${table}`;
+}
+
 async function handleAnalyticsAdminPage(req: Request, env: Env): Promise<Response> {
   const token = new URL(req.url).searchParams.get("token") || "";
   if (token !== env.WEBHOOK_SECRET) return new Response("Unauthorized", { status: 401 });
@@ -9472,6 +9587,21 @@ async function handleAnalyticsAdminPage(req: Request, env: Env): Promise<Respons
                 + (SELECT COUNT(*) FROM ticket_priority WHERE livemode = 0) AS test_n`
     )
     .first<any>();
+  // Every paid sale for the revenue chart. ?test=1 shows test-mode payments instead (staging has only those).
+  const chartLive = new URL(req.url).searchParams.get("test") === "1" ? 0 : 1;
+  const chartSales = await db
+    .prepare(
+      `SELECT 'race' AS kind, amount_cents, created_at, 0 AS spec, 0 AS watches FROM race_priority WHERE livemode = ?1 AND amount_cents > 0
+       UNION ALL SELECT 'season', amount_cents, created_at, 0, 0 FROM season_pass WHERE livemode = ?1 AND amount_cents > 0
+       UNION ALL SELECT 'ticket', p.amount_cents, p.created_at,
+         (SELECT COUNT(*) FROM subscriptions w WHERE w.subscriber_id = p.subscriber_id AND w.event_name = p.event_name AND upper(w.ticket_name) LIKE '%SPECTATOR%'),
+         (SELECT COUNT(*) FROM subscriptions w WHERE w.subscriber_id = p.subscriber_id AND w.event_name = p.event_name)
+       FROM ticket_priority p WHERE p.livemode = ?1 AND p.amount_cents > 0`
+    )
+    .bind(chartLive)
+    .all<RevenueSale>()
+    .catch(() => ({ results: [] as RevenueSale[] }));
+  const revenueHtml = revenueChartHtml(chartSales.results || [], spectatorCents(env));
   // One row per real purchase, to spot patterns (which races, how soon after sign-up, how they found us).
   const buyers = await db
     .prepare(
@@ -9518,6 +9648,7 @@ async function handleAnalyticsAdminPage(req: Request, env: Env): Promise<Respons
         ${tile(prio?.season_n || 0, "season passes")}
         ${tile(money((prio?.race_c || 0) + (prio?.ticket_c || 0) + (prio?.season_c || 0)), "revenue (before Stripe fees)")}
       </div>
+      ${revenueHtml}
       <h2>WhatsApp</h2>
       <div class="tiles">
         ${tile(prio?.wa_linked || 0, `people linked WhatsApp (${prio?.wa_linked_7d || 0} in the last 7 days)`)}
