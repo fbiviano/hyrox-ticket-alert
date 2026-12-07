@@ -7547,47 +7547,12 @@ function tripGuideFor(ev: DirectoryEvent): TripGuide | null {
   return guide.venue.some((v) => where.includes(v.toLowerCase())) ? guide : null;
 }
 
-async function handleRacePage(req: Request, env: Env, slug: string): Promise<Response> {
-  const events = await listDirectoryEvents(env);
-  const ev = events.find((e) => e.slug === slug);
-  const past = await listPastRaces(env, events);
-  if (!ev) {
-    const gone = past.find((e) => e.slug === slug);
-    if (gone) return nextEditionPage(req, env, gone, events, past);
-    const byCountry = racesByCountry(events, past);
-    if (byCountry.has(slug)) return countryPage(req, env, slug, byCountry);
-    const r = page("Race not found", `<div class="card"><p>We don't know an upcoming HYROX race at that address. <a href="/">See all upcoming HYROX races</a>.</p></div>`);
-    return new Response(r.body, { status: 404, headers: r.headers });
-  }
-  const subscriber = await getSessionSubscriber(req, env);
-  const counts = subscriber ? await getWatchCounts(subscriber.id, env) : { tickets: 0, races: 0 };
-  const { name, city } = shortRaceName(ev.title);
-  const year = raceYearLabel(ev);
-  const alias = CITY_ALIASES[city.toLowerCase()];
-  const cityShown = alias ? `${city} (${alias})` : city;
-  const raceDay = ev.event_date
-    ? new Intl.DateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${ev.event_date}T00:00:00Z`))
-    : "date to be announced";
-  // Race days and venue as the official event page states them (2026-11-10: the competitor ranks
-  // for the plain city name with exactly this information; our pages only talked about tickets).
-  const endDate = ev.event_date && ev.event_end_date && ev.event_end_date > ev.event_date ? ev.event_end_date : null;
-  const lastDay = endDate
-    ? new Intl.DateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${endDate}T00:00:00Z`))
-    : "";
-  const raceDays = endDate ? `${raceDay} to ${lastDay}` : raceDay;
-  const venueLine =
-    ev.venue_name && ev.venue_address && !ev.venue_address.toLowerCase().includes(ev.venue_name.toLowerCase())
-      ? `${ev.venue_name}, ${ev.venue_address}`
-      : ev.venue_address || ev.venue_name || "";
-  const saleWhen = ev.presale_live_at ? formatInTimezone(ev.presale_live_at, ev.presale_timezone) : "";
-  const status = ev.on_sale
-    ? { badge: "On sale now", cls: "on", short: "on sale now", sentence: `${name} tickets are on sale now on the official HYROX shop.` }
-    : ev.presale_is_live
-      ? { badge: "Pre-sale live", cls: "on", short: "pre-sale live", sentence: `A pre-sale for ${name} is live now${ev.presale_note ? `: ${truncate(ev.presale_note, 120)}` : "."}` }
-      : ev.presale_live_at
-        ? { badge: "Sale date announced", cls: "soon", short: "sale date announced", sentence: `${name} tickets go on sale ${saleWhen}.` }
-        : { badge: "Not on sale yet", cls: "off", short: "not on sale yet", sentence: `${name} tickets are not on sale yet. HYROX usually announces the sale date a few weeks ahead.` };
+type SpectatorState = "sold_out" | "partly" | "available" | null;
+type RaceTicketState = { tracked: Map<string, string>; spectatorAll: [string, string][]; spectatorSold: number; spectatorState: SpectatorState; spectatorSentence: string; spectatorTracked: [string, string][] };
 
+/** What we know about a race's tickets: the watched ticket types with their last status, and the
+ * shop's full spectator list. Shared by the race page and its spectator page. */
+async function raceTicketState(env: Env, ev: DirectoryEvent, name: string, city: string): Promise<RaceTicketState> {
   // Ticket types we track for this race (someone watches them), with their last known status.
   const shopPath = ev.shop_url ? ev.shop_url.split("?")[0] : "";
   const { results: trackedRows } = await env.DB.prepare(
@@ -7598,51 +7563,6 @@ async function handleRacePage(req: Request, env: Env, slug: string): Promise<Res
     .all<any>();
   const tracked = new Map<string, string>();
   for (const t of trackedRows || []) if (!tracked.has(t.ticket_name)) tracked.set(t.ticket_name, t.last_status);
-  const soldOut = [...tracked].filter(([, s]) => s === "sold_out").map(([n]) => n);
-  const ticketsHtml = tracked.size
-    ? `<div class="card"><h2>Ticket availability at ${escapeHtml(name)}</h2>
-      <p class="hint">Ticket types athletes are watching here, with the last status we saw in the shop. Sold out is not the end: we alert watchers the moment one comes back.</p>
-      <ul class="status-list">${[...tracked]
-        .map(([n, s]) => `<li><span>${escapeHtml(n)}</span><span class="event-badge ${s === "sold_out" ? "off" : "on"}">${s === "sold_out" ? "Sold out" : "Available"}</span></li>`)
-        .join("")}</ul></div>`
-    : "";
-
-  const official = `<a href="${escapeHtml(ev.url)}" rel="noopener">hyrox.com</a>`;
-  // Same Free / Priority choice as on the homepage; handleWatchSale takes priority=1/season to checkout.
-  const hasPriority = !!subscriber && (await ownsRacePriority(env, subscriber.id, ev.url));
-  const offerPriority = priorityOfferedTo(env, subscriber) && !hasPriority;
-  const seasonLabel = seasonButtonLabel(await seasonPriceFor(env, subscriber?.id));
-  const saleButtons = offerPriority
-    ? priorityChoiceHtml(
-        env,
-        "race",
-        `<button type="submit" name="priority" value="0">Alert me - free</button>`,
-        `<button type="submit" name="priority" value="1">&#9889; Notify me first - ${PRIORITY_PRICE_LABEL}</button>`,
-        `<button type="submit" name="priority" value="season">&#9889; ${seasonLabel}</button>`
-      )
-    : `<button type="submit" name="priority" value="0">Alert me when ${escapeHtml(city)} tickets go on sale – free</button>`;
-  // On sale: both choices lead to the ticket picker, which ends with the same Free / Priority buttons.
-  const pickUrl = `/?event=${encodeURIComponent(ev.url)}`;
-  const cta = ev.on_sale
-    ? `${
-        offerPriority
-          ? priorityChoiceHtml(
-              env,
-              "ticket",
-              `<a href="${pickUrl}"><button type="button">Watch - free</button></a>`,
-              `<a href="${pickUrl}"><button type="button">&#9889; Watch first - ${PRIORITY_PRICE_LABEL}</button></a>`,
-              `<a href="${pickUrl}"><button type="button">&#9889; ${seasonLabel}</button></a>`
-            )
-          : `<p><a href="${pickUrl}"><button type="button">Watch sold-out ${escapeHtml(city)} tickets – free</button></a></p>`
-      }
-       <p class="hint">${hasPriority ? "&#9889; You have Priority for this race. " : ""}Next you pick the ticket types you want (Singles, Doubles, Relay, Pro, Spectator...) and we alert you the moment one is available again. Coming to watch? Spectator tickets sell out too. Buying happens on ${official}.</p>`
-    : `<form method="POST" action="/watch-sale">
-        <input type="hidden" name="event_url" value="${escapeHtml(ev.url)}"><input type="hidden" name="event_title" value="${escapeHtml(ev.title)}">
-        <input type="hidden" name="event_date" value="${escapeHtml(ev.event_date || "")}"><input type="hidden" name="nav" value="1">
-        ${subscriber ? "" : `<label>Your email<input type="email" name="email" required placeholder="you@example.com"></label>`}
-        ${saleButtons}
-        <p class="consent">${hasPriority ? "&#9889; You have Priority for this race: you're alerted first, also on WhatsApp. " : ""}One email the moment the sale opens. Unsubscribe any time. Coming to watch? Spectator tickets sell out too - once the sale opens you can watch those as well.</p>
-      </form>`;
 
   // Spectator tickets get their own section: "hyrox <city> spectator tickets" is a search of its own
   // (1,000/month for NYC alone), and the generic FAQ answer was all the page said about them.
@@ -7691,6 +7611,263 @@ async function handleRacePage(req: Request, env: Env, slug: string): Promise<Res
           ? `Spectator tickets for ${name} are available right now.`
           : "";
   const spectatorTracked = spectatorAll.length ? spectatorAll : [...tracked].filter(([n]) => /spectator/i.test(n));
+  return { tracked, spectatorAll, spectatorSold, spectatorState, spectatorSentence, spectatorTracked };
+}
+
+/** The Free / Priority alert buttons of a race, shared by the race page and its spectator page. */
+async function raceAlertCta(env: Env, subscriber: Awaited<ReturnType<typeof getSessionSubscriber>>, ev: DirectoryEvent, city: string): Promise<{ cta: string; pickUrl: string; official: string }> {
+  const official = `<a href="${escapeHtml(ev.url)}" rel="noopener">hyrox.com</a>`;
+  // Same Free / Priority choice as on the homepage; handleWatchSale takes priority=1/season to checkout.
+  const hasPriority = !!subscriber && (await ownsRacePriority(env, subscriber.id, ev.url));
+  const offerPriority = priorityOfferedTo(env, subscriber) && !hasPriority;
+  const seasonLabel = seasonButtonLabel(await seasonPriceFor(env, subscriber?.id));
+  const saleButtons = offerPriority
+    ? priorityChoiceHtml(
+        env,
+        "race",
+        `<button type="submit" name="priority" value="0">Alert me - free</button>`,
+        `<button type="submit" name="priority" value="1">&#9889; Notify me first - ${PRIORITY_PRICE_LABEL}</button>`,
+        `<button type="submit" name="priority" value="season">&#9889; ${seasonLabel}</button>`
+      )
+    : `<button type="submit" name="priority" value="0">Alert me when ${escapeHtml(city)} tickets go on sale – free</button>`;
+  // On sale: both choices lead to the ticket picker, which ends with the same Free / Priority buttons.
+  const pickUrl = `/?event=${encodeURIComponent(ev.url)}`;
+  const cta = ev.on_sale
+    ? `${
+        offerPriority
+          ? priorityChoiceHtml(
+              env,
+              "ticket",
+              `<a href="${pickUrl}"><button type="button">Watch - free</button></a>`,
+              `<a href="${pickUrl}"><button type="button">&#9889; Watch first - ${PRIORITY_PRICE_LABEL}</button></a>`,
+              `<a href="${pickUrl}"><button type="button">&#9889; ${seasonLabel}</button></a>`
+            )
+          : `<p><a href="${pickUrl}"><button type="button">Watch sold-out ${escapeHtml(city)} tickets – free</button></a></p>`
+      }
+       <p class="hint">${hasPriority ? "&#9889; You have Priority for this race. " : ""}Next you pick the ticket types you want (Singles, Doubles, Relay, Pro, Spectator...) and we alert you the moment one is available again. Coming to watch? Spectator tickets sell out too. Buying happens on ${official}.</p>`
+    : `<form method="POST" action="/watch-sale">
+        <input type="hidden" name="event_url" value="${escapeHtml(ev.url)}"><input type="hidden" name="event_title" value="${escapeHtml(ev.title)}">
+        <input type="hidden" name="event_date" value="${escapeHtml(ev.event_date || "")}"><input type="hidden" name="nav" value="1">
+        ${subscriber ? "" : `<label>Your email<input type="email" name="email" required placeholder="you@example.com"></label>`}
+        ${saleButtons}
+        <p class="consent">${hasPriority ? "&#9889; You have Priority for this race: you're alerted first, also on WhatsApp. " : ""}One email the moment the sale opens. Unsubscribe any time. Coming to watch? Spectator tickets sell out too - once the sale opens you can watch those as well.</p>
+      </form>`;
+  return { cta, pickUrl, official };
+}
+
+/** /hyrox/<city>/spectator-tickets: one page per upcoming race for the people who come to watch.
+ * 2026-12-07: "hyrox <city> spectator tickets" is searched about 5,000 times a month in the US
+ * (nyc 1,000, dc 720, tampa 590) and 1,300 in the UK, and the race pages sat at place 15 to 45 for
+ * it because they are about athlete tickets. Page 1 was Facebook groups and Reddit threads.
+ * No prices and no door-sale promise: neither is known per race. */
+const hasSpectatorPage = (ev: DirectoryEvent) => !/youngstars/i.test(ev.title);
+
+async function handleSpectatorPage(req: Request, env: Env, slug: string): Promise<Response> {
+  const events = await listDirectoryEvents(env);
+  const ev = events.find((e) => e.slug === slug);
+  if (!ev) {
+    // A finished race has no spectator tickets to talk about; its city page says when the next one is.
+    const past = await listPastRaces(env, events);
+    if (past.some((e) => e.slug === slug)) return Response.redirect(`${env.SITE_URL}/hyrox/${slug}`, 302);
+    const r = page("Race not found", `<div class="card"><p>We don't know an upcoming HYROX race at that address. <a href="/">See all upcoming HYROX races</a>.</p></div>`);
+    return new Response(r.body, { status: 404, headers: r.headers });
+  }
+  // Youngstars entry comes with the main race's spectator ticket, so it gets no page of its own.
+  if (!hasSpectatorPage(ev)) return Response.redirect(`${env.SITE_URL}/hyrox/${ev.slug}`, 302);
+  const subscriber = await getSessionSubscriber(req, env);
+  const counts = subscriber ? await getWatchCounts(subscriber.id, env) : { tickets: 0, races: 0 };
+  const { name, city } = shortRaceName(ev.title);
+  const year = raceYearLabel(ev);
+  const alias = CITY_ALIASES[city.toLowerCase()];
+  const cityShown = alias ? `${city} (${alias})` : city;
+  const fmtDay = (d: string) =>
+    new Intl.DateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${d}T00:00:00Z`));
+  const endDate = ev.event_date && ev.event_end_date && ev.event_end_date > ev.event_date ? ev.event_end_date : null;
+  const raceDays = ev.event_date ? (endDate ? `${fmtDay(ev.event_date)} to ${fmtDay(endDate)}` : fmtDay(ev.event_date)) : "date to be announced";
+  const venueLine =
+    ev.venue_name && ev.venue_address && !ev.venue_address.toLowerCase().includes(ev.venue_name.toLowerCase())
+      ? `${ev.venue_name}, ${ev.venue_address}`
+      : ev.venue_address || ev.venue_name || "";
+  const saleWhen = ev.presale_live_at ? formatInTimezone(ev.presale_live_at, ev.presale_timezone) : "";
+  const { spectatorAll, spectatorSold, spectatorState, spectatorSentence, spectatorTracked } = await raceTicketState(env, ev, name, city);
+  const { cta, official } = await raceAlertCta(env, subscriber, ev, city);
+
+  const status =
+    spectatorState === "sold_out"
+      ? { badge: "Sold out", cls: "off", short: "sold out right now", tail: "Sold Out, Live Status & Alert", sentence: spectatorSentence }
+      : spectatorState === "partly"
+        ? { badge: "Partly sold out", cls: "soon", short: "partly sold out", tail: "Partly Sold Out, Live Status by Day", sentence: spectatorSentence }
+        : spectatorState === "available"
+          ? { badge: "Available", cls: "on", short: "available right now", tail: "Available, Live Status by Day", sentence: spectatorSentence }
+          : ev.on_sale
+            ? { badge: "On sale", cls: "on", short: "on sale", tail: "On Sale, Sold Out & Alert", sentence: `Spectator tickets for ${name} are sold on the official HYROX shop, next to the race tickets.` }
+            : ev.presale_live_at
+              ? { badge: "Sale date announced", cls: "soon", short: "sale date announced", tail: "On Sale Date & Alert", sentence: `${name} tickets go on sale ${saleWhen}. Spectator tickets are sold in the same official HYROX shop.` }
+              : { badge: "Not on sale yet", cls: "off", short: "not on sale yet", tail: "Release Date & Alert", sentence: `${name} tickets are not on sale yet. Spectator tickets go on sale in the official HYROX shop together with the race tickets.` };
+
+  const soldOutAnswer = spectatorState
+    ? `${spectatorSentence} That is the last status we saw in the official HYROX shop. ${
+        spectatorState === "available"
+          ? "They can sell out close to the race, the busiest day first; a free alert tells you if the day you need comes back."
+          : "Sold-out spectator tickets come back when people's plans change: set a free alert for the day you need and we tell you the moment one is available."
+      }`
+    : ev.on_sale
+      ? `We have no fresh status from the shop for ${name} spectator tickets right now; the official event page shows what is left. At the big races they do sell out, the busiest day first, and they come back when people's plans change.`
+      : `Tickets for ${name} aren't on sale yet, so nothing is sold out. Once the sale opens, this page shows which spectator tickets are available or sold out.`;
+  const faq: [string, string][] = [
+    [`Are HYROX ${city} spectator tickets sold out?`, soldOutAnswer],
+    [
+      `Where do I buy HYROX ${city} spectator tickets?`,
+      `Only on the official HYROX shop, reached from the ${name} event page on hyrox.com. They are sold next to the athlete tickets, usually one ticket per race day. RoxRaceAlerts is an independent alert service; we never sell or reserve tickets.`,
+    ],
+    [
+      `When do HYROX ${city} spectator tickets go on sale?`,
+      ev.on_sale
+        ? `${name} tickets are on sale now on the official HYROX shop, and spectator tickets are sold there too.`
+        : ev.presale_live_at
+          ? `${name} tickets go on sale ${saleWhen}. Spectator tickets are sold in the same official shop; set a free alert and we email you the moment the sale opens.`
+          : `HYROX hasn't announced the sale date for ${name} yet. Spectator tickets go on sale in the official shop together with the race tickets; set a free alert and we email you the moment the sale opens.`,
+    ],
+    [
+      `How much are HYROX ${city} spectator tickets?`,
+      `The price is set per race and shown in the official HYROX shop; a spectator ticket costs much less than an athlete ticket and is often free for young children. We don't list a price here because HYROX can change it.`,
+    ],
+    [
+      `Can I buy HYROX ${city} spectator tickets at the door?`,
+      `Don't count on it. Spectator tickets are sold online in the official HYROX shop, per race day. Where an event sells them on site at all, it is only while that day isn't sold out, and the popular days are. Buy online before you travel.`,
+    ],
+    [
+      `Will HYROX release more ${city} spectator tickets?`,
+      `Sometimes. Extra spectator tickets are occasionally added closer to the race, and tickets that people give back reappear in the official shop. Neither is announced ahead of time, which is why an alert on the exact day helps.`,
+    ],
+    [
+      `Do kids need a spectator ticket for HYROX ${city}?`,
+      `Many events let children under a certain age (commonly under 12 or under 14) in free with a ticketed adult. The age limit differs by region, so check the ${name} event page on hyrox.com.`,
+    ],
+    [
+      `Can I buy HYROX ${city} spectator tickets from someone else?`,
+      `Only safely through the official HYROX shop and its transfer or resale option, where HYROX offers one for this race. Avoid paying strangers in Facebook groups or chats: that is where ticket scams happen. Returned tickets reappear in the official shop, and an alert gets you there first.`,
+    ],
+  ];
+  const others = events.filter((e) => e !== ev && e.on_sale && !/youngstars/i.test(e.title)).slice(0, 12);
+  const title = `HYROX ${cityShown} Spectator Tickets ${year}: ${status.tail} | RoxRaceAlerts`;
+  const description = `${status.sentence} ${ev.event_date ? `Race day${endDate ? "s" : ""}: ${raceDays}${ev.venue_name ? ` at ${ev.venue_name}` : ""}. ` : ""}${ev.on_sale ? `Free alert the moment a sold-out ${city} spectator ticket comes back.` : `Free alert the moment ${city} tickets go on sale.`}`;
+  const pageUrl = `${env.SITE_URL}/hyrox/${ev.slug}/spectator-tickets`;
+  const seo: PageSeo = {
+    description,
+    canonical: pageUrl,
+    ownH1: true,
+    jsonLd: [
+      {
+        "@context": "https://schema.org",
+        "@type": "BreadcrumbList",
+        itemListElement: [
+          { "@type": "ListItem", position: 1, name: "HYROX races", item: `${env.SITE_URL}/` },
+          { "@type": "ListItem", position: 2, name: `HYROX ${city}`, item: `${env.SITE_URL}/hyrox/${ev.slug}` },
+          { "@type": "ListItem", position: 3, name: "Spectator tickets", item: pageUrl },
+        ],
+      },
+      { "@context": "https://schema.org", "@type": "FAQPage", mainEntity: faq.map(([q, a]) => ({ "@type": "Question", name: q, acceptedAnswer: { "@type": "Answer", text: a } })) },
+    ],
+  };
+  return page(
+    title,
+    `${navBar("/", subscriber, counts.tickets + counts.races, !subscriber, env)}
+    <div class="hero">
+      <h1>HYROX ${escapeHtml(cityShown)} ${year} spectator tickets: ${escapeHtml(status.short)}</h1>
+      <p class="hero-sub">${escapeHtml(status.sentence)}</p>
+    </div>
+    <div class="card">
+      <h2>Spectator ticket status</h2>
+      <ul class="status-list">
+        <li><span>Spectator tickets</span><span class="event-badge ${status.cls}">${status.badge}</span></li>
+        ${spectatorTracked
+          .map(([n, s]) => `<li><span>${escapeHtml(n)}</span><span class="event-badge ${s === "sold_out" ? "off" : "on"}">${s === "sold_out" ? "Sold out" : "Available"}</span></li>`)
+          .join("")}
+        <li><span>${endDate ? "Race days" : "Race day"}</span><span>${escapeHtml(raceDays)}</span></li>
+        ${venueLine ? `<li><span>Venue</span><span>${escapeHtml(venueLine)}</span></li>` : ""}
+        ${saleWhen && !ev.on_sale ? `<li><span>Tickets go on sale</span><span>${escapeHtml(saleWhen)}</span></li>` : ""}
+        <li><span>Where to buy</span><span>${official}</span></li>
+      </ul>
+      ${spectatorAll.length ? `<p class="hint">Last status we saw in the official HYROX shop${spectatorSold ? `: ${spectatorSold} of ${spectatorAll.length} sold out` : ""}. Free tickets for young children are not counted.</p>` : ""}
+      ${cta}
+    </div>
+    <div class="card">
+      <h2>Coming to watch HYROX ${escapeHtml(city)}</h2>
+      <p>Everyone who comes to watch ${escapeHtml(name)} and is not racing needs a spectator ticket, usually <b>one per race day</b>. Check which day your athlete races before you buy: a Saturday ticket does not get you in on Sunday.</p>
+      <p>The busiest day sells out first. When the day you need is gone, it is not the end: spectator tickets <b>come back</b> when people's plans change, without any announcement. ${
+        ev.on_sale ? "Watch that day here" : "Set the alert above"
+      } and we tell you the moment one is available again. Buying always happens on ${official}.</p>
+      <p><a href="/hyrox/${ev.slug}">HYROX ${escapeHtml(city)} ${year}: athlete tickets, dates and venue</a> &middot; <a href="/guides/hyrox-spectator-tickets">How HYROX spectator tickets work</a></p>
+    </div>
+    <div class="card faq"><h2>HYROX ${escapeHtml(city)} spectator tickets: questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
+    ${
+      others.length
+        ? `<div class="card race-links"><h2>Spectator tickets at other HYROX races</h2>
+      ${others.map((o) => `<a href="/hyrox/${o.slug}/spectator-tickets">HYROX ${escapeHtml(shortRaceName(o.title).city)} spectator tickets</a>`).join("")}
+      <p><a href="/">All ${events.length} upcoming HYROX races</a></p>
+    </div>`
+        : ""
+    }`,
+    {},
+    false,
+    seo
+  );
+}
+
+async function handleRacePage(req: Request, env: Env, slug: string): Promise<Response> {
+  const events = await listDirectoryEvents(env);
+  const ev = events.find((e) => e.slug === slug);
+  const past = await listPastRaces(env, events);
+  if (!ev) {
+    const gone = past.find((e) => e.slug === slug);
+    if (gone) return nextEditionPage(req, env, gone, events, past);
+    const byCountry = racesByCountry(events, past);
+    if (byCountry.has(slug)) return countryPage(req, env, slug, byCountry);
+    const r = page("Race not found", `<div class="card"><p>We don't know an upcoming HYROX race at that address. <a href="/">See all upcoming HYROX races</a>.</p></div>`);
+    return new Response(r.body, { status: 404, headers: r.headers });
+  }
+  const subscriber = await getSessionSubscriber(req, env);
+  const counts = subscriber ? await getWatchCounts(subscriber.id, env) : { tickets: 0, races: 0 };
+  const { name, city } = shortRaceName(ev.title);
+  const year = raceYearLabel(ev);
+  const alias = CITY_ALIASES[city.toLowerCase()];
+  const cityShown = alias ? `${city} (${alias})` : city;
+  const raceDay = ev.event_date
+    ? new Intl.DateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${ev.event_date}T00:00:00Z`))
+    : "date to be announced";
+  // Race days and venue as the official event page states them (2026-11-10: the competitor ranks
+  // for the plain city name with exactly this information; our pages only talked about tickets).
+  const endDate = ev.event_date && ev.event_end_date && ev.event_end_date > ev.event_date ? ev.event_end_date : null;
+  const lastDay = endDate
+    ? new Intl.DateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${endDate}T00:00:00Z`))
+    : "";
+  const raceDays = endDate ? `${raceDay} to ${lastDay}` : raceDay;
+  const venueLine =
+    ev.venue_name && ev.venue_address && !ev.venue_address.toLowerCase().includes(ev.venue_name.toLowerCase())
+      ? `${ev.venue_name}, ${ev.venue_address}`
+      : ev.venue_address || ev.venue_name || "";
+  const saleWhen = ev.presale_live_at ? formatInTimezone(ev.presale_live_at, ev.presale_timezone) : "";
+  const status = ev.on_sale
+    ? { badge: "On sale now", cls: "on", short: "on sale now", sentence: `${name} tickets are on sale now on the official HYROX shop.` }
+    : ev.presale_is_live
+      ? { badge: "Pre-sale live", cls: "on", short: "pre-sale live", sentence: `A pre-sale for ${name} is live now${ev.presale_note ? `: ${truncate(ev.presale_note, 120)}` : "."}` }
+      : ev.presale_live_at
+        ? { badge: "Sale date announced", cls: "soon", short: "sale date announced", sentence: `${name} tickets go on sale ${saleWhen}.` }
+        : { badge: "Not on sale yet", cls: "off", short: "not on sale yet", sentence: `${name} tickets are not on sale yet. HYROX usually announces the sale date a few weeks ahead.` };
+
+  const { tracked, spectatorAll, spectatorSold, spectatorState, spectatorSentence, spectatorTracked } = await raceTicketState(env, ev, name, city);
+  const soldOut = [...tracked].filter(([, s]) => s === "sold_out").map(([n]) => n);
+  const ticketsHtml = tracked.size
+    ? `<div class="card"><h2>Ticket availability at ${escapeHtml(name)}</h2>
+      <p class="hint">Ticket types athletes are watching here, with the last status we saw in the shop. Sold out is not the end: we alert watchers the moment one comes back.</p>
+      <ul class="status-list">${[...tracked]
+        .map(([n, s]) => `<li><span>${escapeHtml(n)}</span><span class="event-badge ${s === "sold_out" ? "off" : "on"}">${s === "sold_out" ? "Sold out" : "Available"}</span></li>`)
+        .join("")}</ul></div>`
+    : "";
+
+  const { cta, pickUrl, official } = await raceAlertCta(env, subscriber, ev, city);
+
   const spectatorHtml = `<div class="card"><h2>HYROX ${escapeHtml(city)} spectator tickets</h2>
       ${
         spectatorTracked.length
@@ -7706,7 +7883,7 @@ async function handleRacePage(req: Request, env: Env, slug: string): Promise<Res
           : `Spectator tickets for ${escapeHtml(name)} go on sale on the official HYROX shop together with the race tickets`
       }, usually with free entry for young children. They sell out at the big races too: ${
         ev.on_sale ? `<a href="${pickUrl}">watch the spectator ticket</a>` : "set the alert above"
-      } and we tell you the moment one is available. <a href="/guides/hyrox-spectator-tickets">How HYROX spectator tickets work</a>.</p></div>`;
+      } and we tell you the moment one is available.${hasSpectatorPage(ev) ? ` <a href="/hyrox/${ev.slug}/spectator-tickets">HYROX ${escapeHtml(city)} spectator tickets: status and questions</a>.` : ""} <a href="/guides/hyrox-spectator-tickets">How HYROX spectator tickets work</a>.</p></div>`;
 
   const faq: [string, string][] = [
     [
@@ -8313,7 +8490,7 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
       <p class="hint">Races with tickets on sale now. Each page shows whether spectator tickets are available and lets you set an alert.</p>
       ${races
         .filter((e) => e.on_sale && !/youngstars/i.test(e.title))
-        .map((e) => `<a href="/hyrox/${e.slug}">HYROX ${escapeHtml(shortRaceName(e.title).city)} spectator tickets</a>`)
+        .map((e) => `<a href="/hyrox/${e.slug}/spectator-tickets">HYROX ${escapeHtml(shortRaceName(e.title).city)} spectator tickets</a>`)
         .join("")}
     </div>
     ${ARTICLE_CTA}${otherGuides(slug)}`;
@@ -8515,6 +8692,7 @@ async function handleSitemap(env: Env): Promise<Response> {
   const urls = [
     { loc: `${env.SITE_URL}/`, changefreq: "hourly", priority: "1.0" },
     ...races.map((r) => ({ loc: `${env.SITE_URL}/hyrox/${r.slug}`, changefreq: "daily", priority: "0.8" })),
+    ...races.filter(hasSpectatorPage).map((r) => ({ loc: `${env.SITE_URL}/hyrox/${r.slug}/spectator-tickets`, changefreq: "daily", priority: "0.7" })),
     ...past.map((r) => ({ loc: `${env.SITE_URL}/hyrox/${r.slug}`, changefreq: "weekly", priority: "0.6" })),
     ...[...racesByCountry(races, past).keys()].map((c) => ({ loc: `${env.SITE_URL}/hyrox/${c}`, changefreq: "daily", priority: "0.7" })),
     ...GUIDE_SLUGS.map((s) => ({ loc: `${env.SITE_URL}/guides/${s}`, changefreq: "weekly", priority: "0.7" })),
@@ -8542,7 +8720,7 @@ const INDEXNOW_KEY = "8f3c1e7a52b94d06a1c4e9f7b2d8356c";
 async function publicUrls(env: Env): Promise<string[]> {
   const races = await listDirectoryEvents(env);
   const past = await listPastRaces(env, races);
-  return [`${env.SITE_URL}/`, ...[...races, ...past].map((r) => `${env.SITE_URL}/hyrox/${r.slug}`), ...[...racesByCountry(races, past).keys()].map((c) => `${env.SITE_URL}/hyrox/${c}`), ...GUIDE_SLUGS.map((s) => `${env.SITE_URL}/guides/${s}`), `${env.SITE_URL}/hyrox-schedule`, `${env.SITE_URL}/tickets-back`, `${env.SITE_URL}/about`, `${env.SITE_URL}/supporters`, `${env.SITE_URL}/partners`];
+  return [`${env.SITE_URL}/`, ...[...races, ...past].map((r) => `${env.SITE_URL}/hyrox/${r.slug}`), ...races.filter(hasSpectatorPage).map((r) => `${env.SITE_URL}/hyrox/${r.slug}/spectator-tickets`),...[...racesByCountry(races, past).keys()].map((c) => `${env.SITE_URL}/hyrox/${c}`), ...GUIDE_SLUGS.map((s) => `${env.SITE_URL}/guides/${s}`), `${env.SITE_URL}/hyrox-schedule`, `${env.SITE_URL}/tickets-back`, `${env.SITE_URL}/about`, `${env.SITE_URL}/supporters`, `${env.SITE_URL}/partners`];
 }
 
 /** Submits all public URLs to IndexNow. Production only (the key file must be served on the same
@@ -10356,6 +10534,8 @@ const worker = {
         if ((req.headers.get("Authorization") || "") !== `Bearer ${env.WEBHOOK_SECRET}`) return new Response("Unauthorized", { status: 401 });
         return jsonResponse(await submitIndexNow(env, true));
       }
+      const spectatorPage = url.pathname.match(/^\/hyrox\/([a-z0-9-]{1,60})\/spectator-tickets\/?$/);
+      if (spectatorPage && req.method === "GET") return await handleSpectatorPage(req, env, spectatorPage[1]);
       const racePage = url.pathname.match(/^\/hyrox\/([a-z0-9-]{1,60})\/?$/);
       if (racePage && req.method === "GET") return await handleRacePage(req, env, racePage[1]);
       if ((url.pathname === "/hyrox" || url.pathname === "/hyrox/") && req.method === "GET") return Response.redirect(`${env.SITE_URL}/`, 301);
