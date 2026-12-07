@@ -7660,6 +7660,10 @@ async function raceAlertCta(env: Env, subscriber: Awaited<ReturnType<typeof getS
  * (nyc 1,000, dc 720, tampa 590) and 1,300 in the UK, and the race pages sat at place 15 to 45 for
  * it because they are about athlete tickets. Page 1 was Facebook groups and Reddit threads.
  * No prices and no door-sale promise: neither is known per race. */
+// Our own data, 2026-12-07: of 198 spectator alerts, 119 were for a Sunday (60%), 33 Saturday, 20 Friday.
+// "hyrox sunday spectator tickets" was already a search reaching us at place 8 to 11.
+const SUNDAY_LINE = "Sunday is the day most supporters want: 6 in 10 spectator alerts on RoxRaceAlerts are for a Sunday.";
+
 const hasSpectatorPage = (ev: DirectoryEvent) => !/youngstars/i.test(ev.title);
 
 async function handleSpectatorPage(req: Request, env: Env, slug: string): Promise<Response> {
@@ -7708,14 +7712,24 @@ async function handleSpectatorPage(req: Request, env: Env, slug: string): Promis
   const soldOutAnswer = spectatorState
     ? `${spectatorSentence} That is the last status we saw in the official HYROX shop. ${
         spectatorState === "available"
-          ? "They can sell out close to the race, the busiest day first; a free alert tells you if the day you need comes back."
+          ? "They can sell out close to the race, often Sunday first; a free alert tells you if the day you need comes back."
           : "Sold-out spectator tickets come back when people's plans change: set a free alert for the day you need and we tell you the moment one is available."
       }`
     : ev.on_sale
-      ? `We have no fresh status from the shop for ${name} spectator tickets right now; the official event page shows what is left. At the big races they do sell out, the busiest day first, and they come back when people's plans change.`
+      ? `We have no fresh status from the shop for ${name} spectator tickets right now; the official event page shows what is left. At the big races they do sell out, often Sunday first, and they come back when people's plans change.`
       : `Tickets for ${name} aren't on sale yet, so nothing is sold out. Once the sale opens, this page shows which spectator tickets are available or sold out.`;
   const faq: [string, string][] = [
     [`Are HYROX ${city} spectator tickets sold out?`, soldOutAnswer],
+    ...((): [string, string][] => {
+      const sunday = spectatorTracked.find(([n]) => /sunday/i.test(n));
+      if (!sunday) return [];
+      return [[
+        `Are HYROX ${city} Sunday spectator tickets sold out?`,
+        `${sunday[1] === "sold_out" ? `Yes, the ${name} Sunday spectator ticket is sold out right now.` : `No, the ${name} Sunday spectator ticket is available right now.`} That is the last status we saw in the official HYROX shop. ${SUNDAY_LINE} ${
+          sunday[1] === "sold_out" ? "Sold-out Sunday tickets come back when plans change: set a free alert on the Sunday ticket and we tell you the moment one is available." : "If you need Sunday, buy it early: it is usually the first spectator day to go."
+        }`,
+      ]];
+    })(),
     [
       `Where do I buy HYROX ${city} spectator tickets?`,
       `Only on the official HYROX shop, reached from the ${name} event page on hyrox.com. They are sold next to the athlete tickets, usually one ticket per race day. RoxRaceAlerts is an independent alert service; we never sell or reserve tickets.`,
@@ -7795,7 +7809,7 @@ async function handleSpectatorPage(req: Request, env: Env, slug: string): Promis
     <div class="card">
       <h2>Coming to watch HYROX ${escapeHtml(city)}</h2>
       <p>Everyone who comes to watch ${escapeHtml(name)} and is not racing needs a spectator ticket, usually <b>one per race day</b>. Check which day your athlete races before you buy: a Saturday ticket does not get you in on Sunday.</p>
-      <p>The busiest day sells out first. When the day you need is gone, it is not the end: spectator tickets <b>come back</b> when people's plans change, without any announcement. ${
+      <p>${SUNDAY_LINE} When the day you need is gone, it is not the end: spectator tickets <b>come back</b> when people's plans change, without any announcement. ${
         ev.on_sale ? "Watch that day here" : "Set the alert above"
       } and we tell you the moment one is available again. Buying always happens on ${official}.</p>
       <p><a href="/hyrox/${ev.slug}">HYROX ${escapeHtml(city)} ${year}: athlete tickets, dates and venue</a> &middot; <a href="/guides/hyrox-spectator-tickets">How HYROX spectator tickets work</a></p>
@@ -8450,10 +8464,19 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
       .bind(todayIso())
       .all<any>();
     const soldOutRaces = (spec || []).filter((r: any) => Number(r.sold) > 0);
+    const { results: sundayRows } = await env.DB.prepare(
+      `SELECT DISTINCT event_name FROM community_tickets WHERE upper(ticket_name) LIKE '%SPECTATOR%' AND upper(ticket_name) LIKE '%SUNDAY%' AND last_status = 'sold_out'
+       AND (event_date IS NULL OR event_date >= ? OR ${raceRunningSql("shop_url")}) ORDER BY event_date LIMIT 6`
+    )
+      .bind(todayIso())
+      .all<any>();
+    const sundaySold = (sundayRows || []).map((r: any) => shortRaceName(r.event_name).name);
+    const sundayAnswer = `${sundaySold.length ? `Right now the Sunday spectator ticket is sold out at ${sundaySold.join(", ")}. ` : ""}${SUNDAY_LINE} At most races Sunday is the most wanted spectator day, so it tends to go first. A sold-out Sunday ticket comes back when someone's plans change, without notice: set a free alert on the Sunday ticket and we tell you the moment one is available. Buy only in the official HYROX shop.`;
     const description = "Do HYROX spectator tickets sell out? Yes, at the big races. Who needs one, what they cost, kids, buying at the door, and how to get alerted when sold-out spectator tickets come back.";
-    const sellOutAnswer = `Yes, at the biggest races. ${soldOutRaces.length ? `Right now spectator tickets are sold out at ${soldOutRaces.slice(0, 3).map((r: any) => shortRaceName(r.event_name).name).join(", ")}${soldOutRaces.length > 3 ? " and more" : ""}.` : "Venues have limited space, and the busiest days (usually Saturday) go first."} Like athlete tickets, they come back when plans change, so a free alert on the day you need is worth setting.`;
+    const sellOutAnswer = `Yes, at the biggest races. ${soldOutRaces.length ? `Right now spectator tickets are sold out at ${soldOutRaces.slice(0, 3).map((r: any) => shortRaceName(r.event_name).name).join(", ")}${soldOutRaces.length > 3 ? " and more" : ""}.` : `Venues have limited space. ${SUNDAY_LINE}`} Like athlete tickets, they come back when plans change, so a free alert on the day you need is worth setting.`;
     const faq: [string, string][] = [
       ["Do HYROX spectator tickets sell out?", sellOutAnswer],
+      ["Are HYROX Sunday spectator tickets sold out?", sundayAnswer],
       ["Can you buy HYROX spectator tickets at the door?", "It depends on the region. In the UK and in Germany, Austria and Switzerland the official HYROX FAQ says spectator tickets are not sold on site at all. In Australia, Singapore and Hong Kong it says they are sold on site on event day unless sold out, by card only. The US FAQ only names the online shop. Everywhere HYROX recommends buying online in advance, and a sold-out day stays sold out at the door."],
       ["Can I buy HYROX spectator tickets on the day?", "Online, usually yes, as long as that day is not sold out; the official FAQ for Australia, Singapore and Hong Kong says online sales stay open until the event day. At the venue itself only in some regions (Australia, Singapore, Hong Kong; not in the UK or Germany). If the day is sold out, the only way in is a ticket that comes back in the official shop."],
       ["Will HYROX release more spectator tickets?", "Sometimes. Extra spectator tickets are occasionally added closer to the race, and tickets that people give back reappear in the official shop. Neither is announced ahead of time, which is why an alert on the exact day helps."],
@@ -8466,12 +8489,12 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
       ["Can spectators take photos and videos at HYROX?", "Yes. The official HYROX FAQ welcomes photos and videos from the spectator area with a phone or personal camera. Professional gear and commercial filming need accreditation."],
       ["Can I watch without a spectator ticket?", "Usually not inside the venue. Some events have a free spectator zone or a fan area outside; the finish line and the stations are normally only for ticket holders."],
     ];
-    const body = `<div class="hero"><h1>${escapeHtml(title)}</h1><p class="hero-sub">Yes, at the big races they sell out, Saturdays first. For partners, parents and friends who come to cheer: how spectator tickets work and how to get one when they're gone.</p></div>
+    const body = `<div class="hero"><h1>${escapeHtml(title)}</h1><p class="hero-sub">Yes, at the big races they sell out, and Sunday is the day most people want. For partners, parents and friends who come to cheer: how spectator tickets work and how to get one when they're gone.</p></div>
     <div class="card">
       <h2>Who needs a spectator ticket</h2>
       <p>Everyone who comes to watch and is not racing - some call them supporter or visitor tickets. HYROX races happen indoors in arenas and exhibition halls with limited space, so most events sell a <b>spectator ticket per race day</b> (Friday, Saturday, Sunday...). Athletes don't need one for the day they race; a supporter does.</p>
       <h2>Why they sell out</h2>
-      <p>Each athlete brings on average one or two supporters, and Saturday is the busiest day everywhere. At the biggest races the spectator allocation for the popular days goes within days of the athlete tickets. Like every other ticket, spectator tickets <b>come back</b> when people's plans change, usually without any announcement.</p>
+      <p>Each athlete brings on average one or two supporters. ${SUNDAY_LINE} At the biggest races the spectator allocation for the popular days goes within days of the athlete tickets. Like every other ticket, spectator tickets <b>come back</b> when people's plans change, usually without any announcement.</p>
       <h2>Spectator rules on the day</h2>
       <ul><li><b>One ticket per day.</b> A spectator ticket is for one race day. An athlete's wristband only gets the athlete in, and only on their own race day.</li>
       <li><b>Kids.</b> Children under 12 usually get in free with an adult; in the US they still need the free child ticket from the shop.</li>
