@@ -7734,7 +7734,7 @@ async function handleSpectatorPage(req: Request, env: Env, slug: string): Promis
     ],
     [
       `Can I buy HYROX ${city} spectator tickets at the door?`,
-      `Don't count on it. Spectator tickets are sold online in the official HYROX shop, per race day. Where an event sells them on site at all, it is only while that day isn't sold out, and the popular days are. Buy online before you travel.`,
+      `It depends on the region. In the UK and in Germany, Austria and Switzerland the official HYROX FAQ says spectator tickets are not sold on site at all. In Australia, Singapore and Hong Kong it says they are sold on site on event day unless sold out, by card only. The US FAQ only names the online shop. Everywhere HYROX recommends buying online in advance, and a sold-out day stays sold out at the door. For ${name}, the event page on hyrox.com has the last word.`,
     ],
     [
       `Will HYROX release more ${city} spectator tickets?`,
@@ -7742,7 +7742,7 @@ async function handleSpectatorPage(req: Request, env: Env, slug: string): Promis
     ],
     [
       `Do kids need a spectator ticket for HYROX ${city}?`,
-      `Many events let children under a certain age (commonly under 12 or under 14) in free with a ticketed adult. The age limit differs by region, so check the ${name} event page on hyrox.com.`,
+      `Usually not a paid one: the official HYROX FAQ pages say children under 12 get in free with an adult (in the US with a free child ticket from the shop; in Australia, Singapore and Hong Kong it is 12 and below). Check the ${name} event page on hyrox.com, as it can differ by race.`,
     ],
     [
       `Can I buy HYROX ${city} spectator tickets from someone else?`,
@@ -8454,11 +8454,16 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
     const sellOutAnswer = `Yes, at the biggest races. ${soldOutRaces.length ? `Right now spectator tickets are sold out at ${soldOutRaces.slice(0, 3).map((r: any) => shortRaceName(r.event_name).name).join(", ")}${soldOutRaces.length > 3 ? " and more" : ""}.` : "Venues have limited space, and the busiest days (usually Saturday) go first."} Like athlete tickets, they come back when plans change, so a free alert on the day you need is worth setting.`;
     const faq: [string, string][] = [
       ["Do HYROX spectator tickets sell out?", sellOutAnswer],
-      ["Can you buy HYROX spectator tickets at the door?", "Don't count on it. Spectator tickets are sold online in the official HYROX shop, per race day. Where an event sells them on site at all, it is only while that day isn't sold out - and the popular days are. Buy online before you travel."],
+      ["Can you buy HYROX spectator tickets at the door?", "It depends on the region. In the UK and in Germany, Austria and Switzerland the official HYROX FAQ says spectator tickets are not sold on site at all. In Australia, Singapore and Hong Kong it says they are sold on site on event day unless sold out, by card only. The US FAQ only names the online shop. Everywhere HYROX recommends buying online in advance, and a sold-out day stays sold out at the door."],
+      ["Can I buy HYROX spectator tickets on the day?", "Online, usually yes, as long as that day is not sold out; the official FAQ for Australia, Singapore and Hong Kong says online sales stay open until the event day. At the venue itself only in some regions (Australia, Singapore, Hong Kong; not in the UK or Germany). If the day is sold out, the only way in is a ticket that comes back in the official shop."],
       ["Will HYROX release more spectator tickets?", "Sometimes. Extra spectator tickets are occasionally added closer to the race, and tickets that people give back reappear in the official shop. Neither is announced ahead of time, which is why an alert on the exact day helps."],
       ["Do I need a ticket to watch HYROX?", "At most HYROX races, yes: spectators need a spectator ticket to enter the venue, usually sold per race day in the same official shop as the athlete tickets. A few smaller events let supporters in for free; the event page on hyrox.com says which."],
       ["How much do HYROX spectator tickets cost?", "Typically between about 10 and 25 euros, dollars or pounds per day depending on the city, and often free for young children. Prices are set per event and shown in the official shop."],
-      ["Can kids watch HYROX for free?", "Often yes: many events let children under a certain age (commonly under 12 or under 14) in free with a ticketed adult. Check the event page, as the age limit differs by region."],
+      ["Can kids watch HYROX for free?", "Usually yes. The official HYROX FAQ pages for the US, the UK, Germany and the Netherlands say children under 12 get in free with an adult; in the US you add the free child ticket when you buy your own. Australia, Singapore and Hong Kong list free entry for children aged 12 and below. Check the event page, as it can differ by race."],
+      ["Do HYROX athletes get free spectator tickets?", "No. Your athlete wristband lets you into the venue only on the day you race. Friends and family need their own spectator tickets, and if you want to watch on another day you need a spectator ticket too. That is the rule in the official HYROX FAQ for the 2026/27 season."],
+      ["Can I bring a bag as a HYROX spectator?", "You can, but there is nowhere to leave it: the official HYROX FAQ says the bag drop is for athletes only and bags cannot be stored for spectators. Bring only what you can carry all day. Venues can have their own bag rules, so check the venue website too."],
+      ["Can I get a refund or change the name on a HYROX spectator ticket?", "Plan as if you cannot. Refunds and name changes at HYROX come with the Flex Add-On, and the official FAQ says the Flex Add-On is not available for spectator tickets. No HYROX ticket can be moved to another event."],
+      ["Can spectators take photos and videos at HYROX?", "Yes. The official HYROX FAQ welcomes photos and videos from the spectator area with a phone or personal camera. Professional gear and commercial filming need accreditation."],
       ["Can I watch without a spectator ticket?", "Usually not inside the venue. Some events have a free spectator zone or a fan area outside; the finish line and the stations are normally only for ticket holders."],
     ];
     const body = `<div class="hero"><h1>${escapeHtml(title)}</h1><p class="hero-sub">Yes, at the big races they sell out, Saturdays first. For partners, parents and friends who come to cheer: how spectator tickets work and how to get one when they're gone.</p></div>
@@ -8467,6 +8472,14 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
       <p>Everyone who comes to watch and is not racing - some call them supporter or visitor tickets. HYROX races happen indoors in arenas and exhibition halls with limited space, so most events sell a <b>spectator ticket per race day</b> (Friday, Saturday, Sunday...). Athletes don't need one for the day they race; a supporter does.</p>
       <h2>Why they sell out</h2>
       <p>Each athlete brings on average one or two supporters, and Saturday is the busiest day everywhere. At the biggest races the spectator allocation for the popular days goes within days of the athlete tickets. Like every other ticket, spectator tickets <b>come back</b> when people's plans change, usually without any announcement.</p>
+      <h2>Spectator rules on the day</h2>
+      <ul><li><b>One ticket per day.</b> A spectator ticket is for one race day. An athlete's wristband only gets the athlete in, and only on their own race day.</li>
+      <li><b>Kids.</b> Children under 12 usually get in free with an adult; in the US they still need the free child ticket from the shop.</li>
+      <li><b>Bags.</b> There is no bag storage for spectators. The bag drop is for athletes only.</li>
+      <li><b>At the door.</b> Not sold on site in the UK or in Germany, Austria and Switzerland. Sold on site by card in Australia, Singapore and Hong Kong, unless the day is sold out.</li>
+      <li><b>No refunds.</b> The Flex Add-On for refunds and name changes is not offered for spectator tickets.</li>
+      <li><b>Photos.</b> Phone photos and videos from the spectator area are welcome.</li></ul>
+      <p class="hint">From the official HYROX FAQ pages for the US, UK, Germany, Canada, Australia, Singapore and Hong Kong, read on 7 December 2026. Rules can differ by race, so check the event page on hyrox.com.</p>
       <h2>How to get one when they're sold out</h2>
       <ol><li><b>Watch the exact day.</b> Spectator tickets are per day: watch the day your athlete races, not just the race.</li>
       <li><b>Set a free alert.</b> RoxRaceAlerts checks the official shop around the clock and tells you the moment a spectator ticket for that day is available again. Email and Telegram are free; Priority (${money(spectatorCents(env) || PRIORITY_PRICE_CENTS)}, one-off) alerts you first, also on WhatsApp.</li>
