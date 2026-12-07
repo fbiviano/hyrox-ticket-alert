@@ -9247,24 +9247,32 @@ async function handleSubscribersAdminPage(req: Request, env: Env): Promise<Respo
  * and nothing records email opens/clicks. Treat "bought" as the one real
  * value signal available. */
 // Revenue chart on /admin/analytics: Priority sales per week (per month once there are more
-// than 26 weeks), stacked by what was bought. A ticket pass counts as "spectator" when every
-// ticket the buyer watches at that race is a spectator ticket (same rule as the price test);
-// if their watches are gone, the spectator price paid decides.
+// than 26 weeks), stacked by WHO buys (what they watch), not by product. A ticket pass counts as
+// "spectator" when every ticket the buyer watches at that race is a spectator ticket (same rule
+// as the price test); if their watches are gone, the spectator price paid decides. A season pass
+// is put with whatever its buyer watches most (tickets vs future races; spectator if all their
+// tickets are spectator tickets). The product split (single / spectator / season) is the list below it.
 const REVENUE_SEGMENTS = [
-  { key: "spectator", label: "Ticket watch: spectators", color: "#257de0" },
-  { key: "athlete", label: "Ticket watch: athletes", color: "#f47230" },
-  { key: "race", label: "Race watch", color: "#00b894" },
-  { key: "season", label: "Season pass", color: "#f2a600" },
+  { key: "spectator", label: "Spectators", hint: "spectator tickets coming back", color: "#257de0" },
+  { key: "athlete", label: "Athletes", hint: "sold-out race tickets coming back", color: "#f47230" },
+  { key: "race", label: "Future races", hint: "told when a race goes on sale", color: "#00b894" },
+  { key: "none", label: "Season pass, watching nothing now", hint: "cannot be placed", color: "#9c9c9c" },
 ] as const;
-type RevenueSale = { kind: string; amount_cents: number; created_at: string; spec: number; watches: number };
+type RevenueSale = { kind: string; amount_cents: number; created_at: string; spec: number; watches: number; races: number };
 function revenueChartHtml(sales: RevenueSale[], spectatorPriceCents: number, now = new Date()): string {
   if (!sales.length) return "<p><small>No sales yet, so no revenue chart.</small></p>";
-  const segOf = (s: RevenueSale) =>
-    s.kind !== "ticket"
-      ? s.kind
-      : (s.watches > 0 ? s.spec === s.watches : spectatorPriceCents > 0 && s.amount_cents === spectatorPriceCents)
-        ? "spectator"
-        : "athlete";
+  const segOf = (s: RevenueSale) => {
+    if (s.kind === "race") return "race";
+    if (s.kind === "season") {
+      if (!s.watches && !s.races) return "none";
+      if (s.races > s.watches) return "race";
+      return s.spec === s.watches ? "spectator" : "athlete";
+    }
+    return (s.watches > 0 ? s.spec === s.watches : spectatorPriceCents > 0 && s.amount_cents === spectatorPriceCents) ? "spectator" : "athlete";
+  };
+  // Product actually bought, for the "what sells most" list.
+  const productOf = (s: RevenueSale) =>
+    s.kind === "season" ? "Season pass" : s.kind === "ticket" && spectatorPriceCents > 0 && s.amount_cents === spectatorPriceCents ? "Spectator pass" : "Single pass (one race or its tickets)";
   const parse = (t: string) => new Date(`${String(t).replace(" ", "T")}Z`);
   const weekStart = (d: Date) => {
     const x = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
@@ -9298,7 +9306,13 @@ function revenueChartHtml(sales: RevenueSale[], spectatorPriceCents: number, now
   const segTotal: Record<string, number> = {};
   const segCount: Record<string, number> = {};
   let grand = 0;
+  const products = new Map<string, { n: number; cents: number; prices: Set<number> }>();
   for (const s of sales) {
+    const pr = products.get(productOf(s)) || { n: 0, cents: 0, prices: new Set<number>() };
+    pr.n += 1;
+    pr.cents += s.amount_cents;
+    pr.prices.add(s.amount_cents);
+    products.set(productOf(s), pr);
     const b = buckets[idx.get(keyOf(parse(s.created_at))) ?? -1];
     if (!b) continue;
     const k = segOf(s);
@@ -9353,24 +9367,36 @@ function revenueChartHtml(sales: RevenueSale[], spectatorPriceCents: number, now
       ${i % every === 0 || i === lastI ? `<text x="${cx}" y="${H - 7}" text-anchor="middle" font-size="${buckets.length > 6 ? 10 : 11}" fill="${i === lastI ? "#333" : "#777"}"${i === lastI ? ' font-weight="600"' : ""}>${escapeHtml(axisOf(b.key, i))}</text>` : ""}</g>`;
   });
 
-  const legend = REVENUE_SEGMENTS.map(
+  const SEGS = REVENUE_SEGMENTS.filter((s) => s.key !== "none" || segTotal[s.key]);
+  const legend = SEGS.map(
     (s) =>
-      `<div class="arow"><span><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${s.color};margin-right:7px"></i>${s.label} <small>&middot; ${segCount[s.key] || 0} sale(s) &middot; ${grand ? Math.round(((segTotal[s.key] || 0) / grand) * 100) : 0}%</small></span><b>${money(segTotal[s.key] || 0)}</b></div>`
+      `<div class="arow"><span><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${s.color};margin-right:7px"></i>${s.label} <small>(${s.hint}) &middot; ${segCount[s.key] || 0} sale(s) &middot; ${grand ? Math.round(((segTotal[s.key] || 0) / grand) * 100) : 0}%</small></span><b>${money(segTotal[s.key] || 0)}</b></div>`
   ).join("");
+  const prodRows = [...products.entries()].sort((a, b) => b[1].cents - a[1].cents);
+  const prodMax = Math.max(...prodRows.map(([, p]) => p.cents));
+  const productsHtml = `<h3 style="margin-top:20px">What sells most</h3>
+    ${prodRows
+      .map(
+        ([name, p]) =>
+          `<div class="arow"><span>${escapeHtml(name)} <small>&middot; ${[...p.prices].sort((a, b) => b - a).map(money).join(" / ")} &middot; ${p.n} sale(s) &middot; ${Math.round((p.cents / grand) * 100)}%</small></span><b>${money(p.cents)}</b><div class="bar"><span style="width:${Math.round((p.cents / prodMax) * 100)}%"></span></div></div>`
+      )
+      .join("")}
+    <p><small>The same sales as above, split by the product paid for instead of by who bought it.</small></p>`;
   const table = `<details style="margin-top:8px"><summary><small>Show the numbers as a table</small></summary><div style="overflow-x:auto"><table class="admin-table" style="width:100%;font-size:0.85rem;border-collapse:collapse">
-      <tr><th align="left">${unit}</th>${REVENUE_SEGMENTS.map((s) => `<th align="right">${s.label}</th>`).join("")}<th align="right">Total</th></tr>
+      <tr><th align="left">${unit}</th>${SEGS.map((s) => `<th align="right">${s.label}</th>`).join("")}<th align="right">Total</th></tr>
       ${[...buckets]
         .reverse()
         .map(
           (b) =>
-            `<tr style="border-top:1px solid #eee"><td>${escapeHtml(rangeOf(b.key, b === buckets[lastI]))}</td>${REVENUE_SEGMENTS.map((s) => `<td align="right">${b.seg[s.key] ? money(b.seg[s.key]) : "-"}</td>`).join("")}<td align="right"><b>${money(b.total)}</b></td></tr>`
+            `<tr style="border-top:1px solid #eee"><td>${escapeHtml(rangeOf(b.key, b === buckets[lastI]))}</td>${SEGS.map((s) => `<td align="right">${b.seg[s.key] ? money(b.seg[s.key]) : "-"}</td>`).join("")}<td align="right"><b>${money(b.total)}</b></td></tr>`
         )
         .join("")}</table></div></details>`;
-  return `<h3>Revenue per ${byMonth ? "month" : "week"}, by what was bought</h3>
+  return `<h3>Revenue per ${byMonth ? "month" : "week"}, by who buys</h3>
     <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Revenue per ${byMonth ? "month" : "week"} by segment" style="width:100%;height:auto;font-family:inherit">${svg}</svg>
     ${legend}
-    <p><small>Before Stripe fees. Each bar is one week, Monday to Sunday. The last bar is this week so far, so compare it with the others only once Sunday is over. Point at a bar for its split. "Spectators" = ticket passes from people who watch only spectator tickets at that race.</small></p>
-    ${table}`;
+    <p><small>Before Stripe fees. Each bar is one week, Monday to Sunday. The last bar is this week so far, so compare it with the others only once Sunday is over. Point at a bar for its split. "Spectators" = people who watch only spectator tickets at that race. A season pass is counted with whatever its buyer watches most.</small></p>
+    ${table}
+    ${productsHtml}`;
 }
 
 async function handleAnalyticsAdminPage(req: Request, env: Env): Promise<Response> {
@@ -9603,11 +9629,15 @@ async function handleAnalyticsAdminPage(req: Request, env: Env): Promise<Respons
   const chartLive = new URL(req.url).searchParams.get("test") === "1" ? 0 : 1;
   const chartSales = await db
     .prepare(
-      `SELECT 'race' AS kind, amount_cents, created_at, 0 AS spec, 0 AS watches FROM race_priority WHERE livemode = ?1 AND amount_cents > 0
-       UNION ALL SELECT 'season', amount_cents, created_at, 0, 0 FROM season_pass WHERE livemode = ?1 AND amount_cents > 0
+      `SELECT 'race' AS kind, amount_cents, created_at, 0 AS spec, 0 AS watches, 0 AS races FROM race_priority WHERE livemode = ?1 AND amount_cents > 0
+       UNION ALL SELECT 'season', p.amount_cents, p.created_at,
+         (SELECT COUNT(*) FROM subscriptions w WHERE w.subscriber_id = p.subscriber_id AND upper(w.ticket_name) LIKE '%SPECTATOR%'),
+         (SELECT COUNT(*) FROM subscriptions w WHERE w.subscriber_id = p.subscriber_id),
+         (SELECT COUNT(*) FROM sale_watchers w WHERE w.subscriber_id = p.subscriber_id)
+       FROM season_pass p WHERE p.livemode = ?1 AND p.amount_cents > 0
        UNION ALL SELECT 'ticket', p.amount_cents, p.created_at,
          (SELECT COUNT(*) FROM subscriptions w WHERE w.subscriber_id = p.subscriber_id AND w.event_name = p.event_name AND upper(w.ticket_name) LIKE '%SPECTATOR%'),
-         (SELECT COUNT(*) FROM subscriptions w WHERE w.subscriber_id = p.subscriber_id AND w.event_name = p.event_name)
+         (SELECT COUNT(*) FROM subscriptions w WHERE w.subscriber_id = p.subscriber_id AND w.event_name = p.event_name), 0
        FROM ticket_priority p WHERE p.livemode = ?1 AND p.amount_cents > 0`
     )
     .bind(chartLive)
