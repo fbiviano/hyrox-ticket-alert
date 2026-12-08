@@ -7542,6 +7542,44 @@ const TRIP_GUIDES: Record<string, TripGuide> = {
       },
     ],
   },
+  // 2026-12-08: first UK guide (UK = top click country; race 20-31 Jan 2027). All from the venue's own pages.
+  manchester: {
+    venue: ["Manchester Central"],
+    checked: "2026-12-08",
+    rows: [
+      {
+        kind: "airport",
+        text: "Manchester Airport is nine miles (14.5 km) from the city centre. The venue gives about 25 minutes by taxi, or about 20 minutes on the half-hourly express train.",
+        sources: [["Manchester Central", "https://www.manchestercentral.co.uk/getting-here"]],
+      },
+      {
+        kind: "transit",
+        text: "The nearest Metrolink tram stop is St Peter's Square, a few minutes on foot from the venue; Deansgate - Castlefield is also a short walk. Trams run every few minutes from early morning until late evening. By train, Oxford Road station is a five-minute walk, and Piccadilly station is a 20-minute walk or about five minutes by taxi. The city's Free Bus links the main stations and the city centre at no charge.",
+        sources: [["Manchester Central", "https://www.manchestercentral.co.uk/getting-here"]],
+      },
+      {
+        kind: "parking",
+        text: "An NCP car park sits directly below Manchester Central and is open 24 hours a day, all year. For sat-nav, use the postcode M2 3GX.",
+        sources: [
+          ["Manchester Central", "https://www.manchestercentral.co.uk/getting-here"],
+          ["NCP Manchester Central", "https://www.ncp.co.uk/find-a-car-park/car-parks/manchester-central/"],
+        ],
+      },
+      {
+        kind: "hotels",
+        text: "The venue counts over 2,500 hotel rooms within a five-minute walk, and more than 10,000 across the city centre. It points visitors to Visit Manchester's accommodation list.",
+        sources: [
+          ["Manchester Central", "https://www.manchestercentral.co.uk/accommodation"],
+          ["Visit Manchester", "https://www.visitmanchester.com/where-to-stay/"],
+        ],
+      },
+      {
+        kind: "note",
+        text: "There is a taxi rank at the front of the venue for pick-ups and drop-offs.",
+        sources: [["Manchester Central", "https://www.manchestercentral.co.uk/getting-here"]],
+      },
+    ],
+  },
 };
 
 function tripGuideFor(ev: DirectoryEvent): TripGuide | null {
