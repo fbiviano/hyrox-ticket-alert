@@ -7003,7 +7003,11 @@ function countryLineHtml(ev: DirectoryEvent, byCountry: Map<string, CountryRaces
       ? `<p class="hint" lang="de">HYROX ${city} Termine und Zuschauer Tickets: Datum, Ort und Ticket-Status stehen auf dieser Seite. Mit einer kostenlosen Benachrichtigung erfährst du sofort, wenn der Ticketverkauf startet oder ausverkaufte Tickets wieder da sind.</p>`
       : c === "netherlands"
         ? `<p class="hint" lang="nl">HYROX ${city} kalender en tickets: datum, locatie en ticketstatus staan op deze pagina. Het tijdschema (programma) per startgroep maakt HYROX bekend op hyrox.com. Met een gratis melding hoor je direct wanneer de ticketverkoop opent of uitverkochte tickets terugkomen.</p>`
-        : "";
+        : c === "south-korea"
+          ? // 2026-12-08: Incheon was the most-watched race of the week (Korean athletes). Korean
+            // words: 하이록스 (HYROX), 티켓, 관람권 (spectator ticket), 매진 (sold out). Text only.
+            `<p class="hint" lang="ko">하이록스(HYROX) ${({ incheon: "인천", seoul: "서울" } as Record<string, string>)[citySlug(ev.title)] ?? city} 티켓: 대회 날짜, 장소, 티켓 현황(매진 여부, 관람권 포함)을 이 페이지에서 확인하세요. 무료 알림을 신청하면 티켓 판매가 시작되거나 매진된 티켓이 다시 나올 때 바로 이메일로 알려드립니다.</p>`
+          : "";
   return c && byCountry.has(c) ? `${local}<p><a href="/hyrox/${c}">All HYROX races in ${escapeHtml(inCountry(COUNTRIES[c]))}</a></p>` : local;
 }
 
@@ -8561,7 +8565,10 @@ const GUIDE_TITLES: Record<(typeof GUIDE_SLUGS)[number], string> = {
   "hyrox-ticket-types": "HYROX ticket types explained: Open, Pro, Doubles, Relay",
   // 2026-11-10: "do you need one" -> "do they sell out": the page's most-shown search is "do hyrox
   // spectator tickets sell out" (place 7, no clicks). "HYROX spectator tickets" and "sold out" stay.
-  "hyrox-spectator-tickets": "HYROX spectator tickets: do they sell out, and what if they're sold out?",
+  // 2026-12-08 TEST 2: the title asked "do they sell out?" without answering; "do hyrox spectator
+  // tickets sell out" was shown ~170 times in 28 days at place 6-7 with 0 clicks. Now it answers
+  // ("Yes") and promises the way in. Kept: "HYROX spectator tickets", "sell out", "sold out".
+  "hyrox-spectator-tickets": "Do HYROX spectator tickets sell out? Yes: how to get one when they're sold out",
 };
 
 // ---------------------------------------------------------------------------
