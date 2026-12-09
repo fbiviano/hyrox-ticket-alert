@@ -1549,7 +1549,7 @@ async function handleSignupPage(req: Request, env: Env, previewPartners = false)
   const { card: sponsorsCard, rails: sponsorRails } = await renderSponsors(req, env, previewPartners);
   const events = await listDirectoryEvents(env);
   const seo = homeSeo(env);
-  const faq = (await athleteQuotesHtml(env)) + homeFaqHtml();
+  const faq = homeFaqHtml(); // no "What athletes say" box here: the homepage stays minimal (his call, 2026-12-09)
   const supportersCard = await renderSupportersCard(env);
 
   const searchBox = `<div class="row">
