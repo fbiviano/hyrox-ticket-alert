@@ -7898,7 +7898,13 @@ async function handleSpectatorPage(req: Request, env: Env, slug: string): Promis
       : ev.venue_address || ev.venue_name || "";
   const saleWhen = ev.presale_live_at ? formatInTimezone(ev.presale_live_at, ev.presale_timezone) : "";
   const { spectatorAll, spectatorSold, spectatorState, spectatorSentence, spectatorTracked } = await raceTicketState(env, ev, name, city);
-  const { cta, official } = await raceAlertCta(env, subscriber, ev, city);
+  const { cta: ctaBase, official } = await raceAlertCta(env, subscriber, ev, city);
+  // This page is for spectators: while the spectator price test runs, the Priority card and button
+  // show that price, the one the picker and checkout charge for spectator tickets (he saw "$3" here, 2026-12-09).
+  const specLabel = ev.on_sale && spectatorCents(env) ? money(spectatorCents(env)) : "";
+  const cta = specLabel
+    ? ctaBase.split(`${PRIORITY_PRICE_LABEL} once`).join(`${specLabel} once`).split(`Watch first - ${PRIORITY_PRICE_LABEL}`).join(`Watch first - ${specLabel}`)
+    : ctaBase;
   // People watching this race's spectator tickets, matched like raceTicketState's tracked tickets.
   const crowdRow = ev.on_sale
     ? await env.DB.prepare(
