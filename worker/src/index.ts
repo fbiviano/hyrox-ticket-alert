@@ -498,6 +498,7 @@ button:hover{background:#333}
 small{color:#666}
 a{color:#111}
 .consent{font-size:0.85rem;color:#555;margin-top:14px}
+.spec-crowd{margin:12px 0 0;padding:10px 12px;border-radius:8px;background:#fff4e5;border:1px solid #ffd7a3;font-size:14px}
 .plan-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
 @media(max-width:560px){.plan-grid{grid-template-columns:1fr}}
 .plan{border:1px solid #e2e2e2;border-radius:10px;padding:14px;background:#fff;display:flex;flex-direction:column}
@@ -949,15 +950,38 @@ const RESOLVE_SCRIPT = `<script>
       if (els[k].textContent.indexOf(from) >= 0) els[k].textContent = els[k].textContent.split(from).join(to);
     }
   }
+  // Spectator crowd: "N people are watching spectator tickets for this race" above the Free/Priority
+  // cards while a spectator ticket is ticked, so the head start has a reason.
+  var specWatchers = 0;
+  function checkSpecCrowd() {
+    var form = document.getElementById('signupForm');
+    var grid = form ? form.querySelector('.plan-grid') : null;
+    if (!grid) return;
+    var line = document.getElementById('specCrowd');
+    if (!line) {
+      line = document.createElement('p');
+      line.id = 'specCrowd';
+      line.className = 'spec-crowd';
+      grid.parentNode.insertBefore(line, grid);
+    }
+    var boxes = out.querySelectorAll('input[name="ticket"]:checked');
+    var spec = false;
+    for (var i = 0; i < boxes.length; i++) if (String(boxes[i].getAttribute('data-name')).toUpperCase().indexOf('SPECTATOR') >= 0) spec = true;
+    line.hidden = !(spec && specWatchers >= 5 && !pickerInfo.covered);
+    line.innerHTML = '&#128064; <b>' + specWatchers + ' people</b> are watching spectator tickets for this race. ' +
+      'When one comes back, free alerts reach all of them at the same time. <b>Priority alerts you first</b>, with a WhatsApp notification.';
+  }
   out.addEventListener('change', function(e) {
-    if (e.target && e.target.name === 'ticket') { checkFreeLimit(); checkSpecPrice(); }
+    if (e.target && e.target.name === 'ticket') { checkFreeLimit(); checkSpecPrice(); checkSpecCrowd(); }
   });
   function afterPickerRender(data) {
     pickerInfo = { covered: !!(data && data.covered), watched: (data && data.watched) || [] };
     warnSeen = false;
     if (!pickerInfo.covered) limitStat('picker');
+    specWatchers = (data && data.spectator_watchers) || 0;
     checkFreeLimit();
     checkSpecPrice();
+    checkSpecCrowd();
   }
 
   async function doFind(url) {
@@ -3596,7 +3620,14 @@ async function handleResolve(req: Request, env: Env): Promise<Response> {
   const watched = me
     ? ((await env.DB.prepare("SELECT ticket_name FROM subscriptions WHERE subscriber_id = ? AND event_name = ?").bind(me.id, found.event.name).all<any>()).results || []).map((r: any) => String(r.ticket_name))
     : [];
-  return jsonResponse({ event_name: found.event.name, tickets, covered, watched });
+  // How many other people watch spectator tickets at this race: shown next to the Free/Priority
+  // choice when a spectator ticket is ticked (2026-12-09, his idea: a crowd makes the head start worth paying for).
+  const spec = await env.DB.prepare(
+    "SELECT COUNT(DISTINCT subscriber_id) AS n FROM subscriptions WHERE event_name = ? AND purchased_at IS NULL AND upper(ticket_name) LIKE '%SPECTATOR%'"
+  )
+    .bind(found.event.name)
+    .first<any>();
+  return jsonResponse({ event_name: found.event.name, tickets, covered, watched, spectator_watchers: Number(spec?.n) || 0 });
 }
 
 interface SubscriberLookup {
@@ -7866,6 +7897,16 @@ async function handleSpectatorPage(req: Request, env: Env, slug: string): Promis
   const saleWhen = ev.presale_live_at ? formatInTimezone(ev.presale_live_at, ev.presale_timezone) : "";
   const { spectatorAll, spectatorSold, spectatorState, spectatorSentence, spectatorTracked } = await raceTicketState(env, ev, name, city);
   const { cta, official } = await raceAlertCta(env, subscriber, ev, city);
+  // People watching this race's spectator tickets, matched like raceTicketState's tracked tickets.
+  const crowdRow = ev.on_sale
+    ? await env.DB.prepare(
+        `SELECT COUNT(DISTINCT subscriber_id) AS n FROM subscriptions WHERE purchased_at IS NULL AND upper(ticket_name) LIKE '%SPECTATOR%' AND (event_date IS NULL OR event_date >= ?1) AND (instr(event_name, ?2) > 0 OR substr(shop_url, 1, length(?3)) = ?3)`
+      )
+        .bind(todayIso(), `HYROX ${city}`, ev.shop_url ? ev.shop_url.split("?")[0] : " ")
+        .first<any>()
+        .catch(() => null)
+    : null;
+  const specCrowd = Number(crowdRow?.n) || 0;
 
   const status =
     spectatorState === "sold_out"
@@ -7975,6 +8016,7 @@ async function handleSpectatorPage(req: Request, env: Env, slug: string): Promis
         <li><span>Where to buy</span><span>${official}</span></li>
       </ul>
       ${spectatorAll.length ? `<p class="hint">Last status we saw in the official HYROX shop${spectatorSold ? `: ${spectatorSold} of ${spectatorAll.length} sold out` : ""}. Free tickets for young children are not counted.</p>` : ""}
+      ${specCrowd >= 5 ? `<p class="spec-crowd">&#128064; <b>${specCrowd} people</b> are watching ${escapeHtml(city)} spectator tickets. When one comes back, free alerts reach all of them at the same time. <b>Priority alerts you first</b>, with a WhatsApp notification.</p>` : ""}
       ${cta}
     </div>
     <div class="card">
