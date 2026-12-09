@@ -2693,6 +2693,7 @@ async function handleTelegramWebhook(req: Request, env: Env): Promise<Response> 
       if (data.startsWith("ig:")) await handleIgDraftButton(env, update.callback_query);
       else if (data.startsWith("upd:")) await handleUpdateButton(env, update.callback_query);
       else if (data.startsWith("nud:")) await handleNudgeButton(env, update.callback_query);
+      else if (data.startsWith("rev:")) await handleReviewAskButton(env, update.callback_query);
     } catch (e) {
       console.error("Telegram button failed:", e);
     }
@@ -2706,6 +2707,10 @@ async function handleTelegramWebhook(req: Request, env: Env): Promise<Response> 
   try {
     if (env.TELEGRAM_CHAT_ID && chatId === String(env.TELEGRAM_CHAT_ID) && /^\/update_/i.test(text)) {
       await handleUpdateCommand(env, text);
+      return new Response("ok");
+    }
+    if (env.TELEGRAM_CHAT_ID && chatId === String(env.TELEGRAM_CHAT_ID) && /^\/review_/i.test(text)) {
+      await handleReviewAskCommand(env, text);
       return new Response("ok");
     }
     if (env.TELEGRAM_CHAT_ID && chatId === String(env.TELEGRAM_CHAT_ID) && /^\/wa_notice_send\b/i.test(text)) {
@@ -4354,6 +4359,106 @@ async function handleUpdateButton(env: Env, cb: any): Promise<void> {
   await env.DB.prepare("INSERT OR REPLACE INTO kv_meta (key, value) VALUES ('update_email', ?)").bind(JSON.stringify(value)).run();
   await answer("Sending started.");
   await pingAdmin(env, `📨 Update email: sending started (from ${UPDATE_EMAIL_SWISS_HOURS[0]}:00 Swiss time, ${UPDATE_EMAIL_PER_DAY} a day at most). /update_status shows progress.`);
+}
+
+// ---------------------------------------------------------------------------
+// Review ask (2026-12-09): one email to everyone who told us they got their ticket ("Yes, I got it")
+// and never wrote a comment. Text approved by the admin in chat; started only from his Telegram:
+// /review_test (to ADMIN_EMAIL), /review_send (asks, then a button sends to all at once - ~22 people),
+// /review_status. kv_meta "review_ask_sent" = ids already sent, so it is once per person.
+// ---------------------------------------------------------------------------
+const REVIEW_ASK_SUBJECT = "Did the alert work for you?";
+
+function reviewAskContent(): { html: string; text: string } {
+  const p = (t: string) => `<p style="margin:0 0 14px">${t}</p>`;
+  const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.55;color:#222;max-width:560px">
+    ${p("Hi,")}
+    ${p("You told us you got your HYROX ticket after one of our alerts. That's exactly why I built RoxRaceAlerts, so thank you for letting me know.")}
+    ${p("Could you do me a small favour? Write one line about how it went. Good or bad, I read everything.")}
+    <p style="margin:18px 0"><a href="${TRUSTPILOT_REVIEW_URL}" style="display:inline-block;background:#00b67a;color:#fff;padding:12px 18px;border-radius:6px;font-weight:bold;text-decoration:none">Write a review on Trustpilot</a></p>
+    ${p("Or just reply to this email if you prefer.")}
+    ${p("Enjoy the race!<br>Francesco")}
+  </div>`;
+  const text = `Hi,\n\nYou told us you got your HYROX ticket after one of our alerts. That's exactly why I built RoxRaceAlerts, so thank you for letting me know.\n\nCould you do me a small favour? Write one line about how it went. Good or bad, I read everything.\n\nWrite a review on Trustpilot: ${TRUSTPILOT_REVIEW_URL}\n\nOr just reply to this email if you prefer.\n\nEnjoy the race!\nFrancesco`;
+  return { html, text };
+}
+
+async function reviewAskSentIds(env: Env): Promise<number[]> {
+  const row = await env.DB.prepare("SELECT value FROM kv_meta WHERE key = 'review_ask_sent'").first<any>().catch(() => null);
+  try {
+    return row ? (JSON.parse(row.value) as number[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Got their ticket, still subscribed, never wrote feedback, not asked yet. */
+async function reviewAskRecipients(env: Env): Promise<{ id: number; email: string }[]> {
+  const sent = new Set(await reviewAskSentIds(env));
+  const { results } = await env.DB.prepare(
+    `SELECT DISTINCT s.id, s.email FROM subscribers s JOIN subscriptions sub ON sub.subscriber_id = s.id
+     WHERE s.verified = 1 AND sub.purchased_at IS NOT NULL
+       AND lower(s.email) NOT IN (SELECT lower(email) FROM feedback WHERE email IS NOT NULL)`
+  ).all<any>();
+  return (results || []).filter((r: any) => !sent.has(r.id) && !(env.ADMIN_EMAIL && r.email.toLowerCase() === env.ADMIN_EMAIL.toLowerCase()));
+}
+
+async function handleReviewAskCommand(env: Env, text: string): Promise<void> {
+  const reply = (t: string, markup?: object) =>
+    fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID, text: t, ...(markup ? { reply_markup: markup } : {}) }),
+    });
+  const cmd = text.split(/[\s@]/)[0].toLowerCase();
+  const c = reviewAskContent();
+  if (cmd === "/review_test") {
+    if (!env.ADMIN_EMAIL) return void (await reply("ADMIN_EMAIL is not set."));
+    await sendEmail(env, env.ADMIN_EMAIL, REVIEW_ASK_SUBJECT, c.html, c.text, { fromName: "Francesco from RoxRaceAlerts", replyTo: SUPPORT_EMAIL });
+    await reply(`Test sent to ${env.ADMIN_EMAIL}. Send /review_send when it looks right.`);
+    return;
+  }
+  if (cmd === "/review_send") {
+    const list = await reviewAskRecipients(env);
+    if (!list.length) return void (await reply("Nobody left to ask."));
+    await reply(`Send "${REVIEW_ASK_SUBJECT}" to ${list.length} people who got their ticket and never left a comment?`, {
+      inline_keyboard: [[{ text: `📨 Send to ${list.length}`, callback_data: "rev:send" }]],
+    });
+    return;
+  }
+  if (cmd === "/review_status") {
+    const sent = await reviewAskSentIds(env);
+    const left = (await reviewAskRecipients(env)).length;
+    await reply(`Review ask: sent ${sent.length} · left ${left}`);
+  }
+}
+
+async function handleReviewAskButton(env: Env, cb: any): Promise<void> {
+  const answer = (t: string) =>
+    fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ callback_query_id: cb.id, text: t }),
+    });
+  if (!env.TELEGRAM_CHAT_ID || String(cb.from?.id) !== String(env.TELEGRAM_CHAT_ID) || cb.data !== "rev:send") return void (await answer("Not allowed."));
+  const list = await reviewAskRecipients(env);
+  await answer(`Sending to ${list.length}...`);
+  const c = reviewAskContent();
+  const sent = await reviewAskSentIds(env);
+  let ok = 0;
+  for (const r of list) {
+    try {
+      await sendEmail(env, r.email, REVIEW_ASK_SUBJECT, c.html, c.text, { fromName: "Francesco from RoxRaceAlerts", replyTo: SUPPORT_EMAIL });
+      ok++;
+    } catch (e) {
+      console.error(`Review ask to ${r.email} failed:`, e);
+    }
+    sent.push(r.id); // marked even on failure: never asked twice
+  }
+  await env.DB.prepare("INSERT INTO kv_meta (key, value) VALUES ('review_ask_sent', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .bind(JSON.stringify(sent))
+    .run();
+  await pingAdmin(env, `📨 Review ask sent to ${ok} of ${list.length}. Replies land in support@; Trustpilot reviews on the Trustpilot dashboard.`);
 }
 
 // ---------------------------------------------------------------------------
