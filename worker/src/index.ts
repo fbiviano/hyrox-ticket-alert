@@ -426,6 +426,9 @@ async function sendTicketAlert(env: Env, row: any, eventName: string, ticketName
   const gotLink = row.sub_id ? `${env.SITE_URL}/got-ticket?token=${row.unsubscribe_token}&id=${row.sub_id}` : "";
   const gotHtml = gotLink ? `<p>Got your ticket? <a href="${gotLink}">Tell us</a> and we stop alerting you for it.</p>` : "";
   const gotText = gotLink ? `\n\nGot your ticket? Tell us and we stop alerting you for it: ${gotLink}` : "";
+  // Every alert, not only after a happy comment: Trustpilot asks that all users get the same invitation.
+  const reviewHtml = `<p><small>How are the alerts working for you? <a href="${TRUSTPILOT_REVIEW_URL}">Review RoxRaceAlerts on Trustpilot</a></small></p>`;
+  const reviewText = `\n\nHow are the alerts working for you? Review RoxRaceAlerts on Trustpilot: ${TRUSTPILOT_REVIEW_URL}`;
   if (row.whatsapp_phone) await sendWhatsAppAlert(env, row.whatsapp_phone, eventName, `${ticketName} is now available.`, link);
   await sendTelegramAlert(env, row.telegram_chat_id, eventName, `${ticketName} is now available.`, link);
   try {
@@ -433,8 +436,8 @@ async function sendTicketAlert(env: Env, row: any, eventName: string, ticketName
       env,
       row.email,
       `Ticket available: ${ticketName}`,
-      `<p><b>${escapeHtml(eventName)}</b><br>${escapeHtml(ticketName)} is now available.</p><p><a href="${link}">${link}</a></p>${gotHtml}${up.html}${IG_FOLLOW_HTML}<p><small><a href="${myAlertsLink}">Manage my alerts</a> &middot; <a href="${unsubLink}">Unsubscribe from everything</a></small></p>`,
-      `${eventName}\n${ticketName} is now available.\n${link}${gotText}${up.text}${IG_FOLLOW_TEXT}\n\nManage my alerts: ${myAlertsLink}\nUnsubscribe from everything: ${unsubLink}`
+      `<p><b>${escapeHtml(eventName)}</b><br>${escapeHtml(ticketName)} is now available.</p><p><a href="${link}">${link}</a></p>${gotHtml}${up.html}${IG_FOLLOW_HTML}${reviewHtml}<p><small><a href="${myAlertsLink}">Manage my alerts</a> &middot; <a href="${unsubLink}">Unsubscribe from everything</a></small></p>`,
+      `${eventName}\n${ticketName} is now available.\n${link}${gotText}${up.text}${IG_FOLLOW_TEXT}${reviewText}\n\nManage my alerts: ${myAlertsLink}\nUnsubscribe from everything: ${unsubLink}`
     );
     await notifyAdminTelegram(env, row.email, `🎟️ ${eventName}\n${ticketName} is now available.\n${link}`);
     return true;
@@ -613,6 +616,7 @@ body.wide{max-width:980px}
 .hero h1 .sr-colon{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .stats-line{color:#555;font-size:0.9rem;margin:10px 0 0}.stats-line b{color:#111}
 .hint{color:#555;font-size:0.9rem;margin-top:0}
+.quotes blockquote{margin:0 0 12px;padding:10px 14px;border-left:3px solid #00b67a;background:#f7f7f7;border-radius:0 6px 6px 0}.quotes blockquote small{display:block;color:#666;margin-top:4px}
 .sponsors{display:flex;flex-direction:column;gap:8px;margin-top:10px}
 .sponsor{display:flex;gap:10px;align-items:center;padding:10px;border:1px solid #eee;border-radius:8px;text-decoration:none;color:inherit}
 .sponsor:hover{background:#f7f7f7;border-color:#ddd}
@@ -637,7 +641,7 @@ body.wide{max-width:980px}
 @media (max-width:1000px){.layout{flex-direction:column}.main-col,.sidebar{flex:1 1 auto;max-width:none;width:100%}}
 </style></head>
 <body${wide ? ' class="wide"' : ""}>${seo.ownH1 ? '<p class="brand">RoxRaceAlerts</p>' : "<h1>RoxRaceAlerts</h1>"}${body}
-<p><small>Independent HYROX ticket-availability alerts. Not affiliated with HYROX or vivenu. &middot; <a href="/about">About</a> &middot; <a href="/hyrox-schedule">Race schedule</a> &middot; <a href="/guides/sold-out-hyrox-tickets">Sold-out tickets</a> &middot; <a href="/guides/hyrox-ticket-sale-dates">Sale dates</a> &middot; <a href="/guides/hyrox-ticket-types">Ticket types</a> &middot; <a href="/guides/hyrox-spectator-tickets">Spectator tickets</a> &middot; <a href="/tickets-back">Tickets that came back</a> &middot; <a href="/supporters">For gyms</a> &middot; <a href="/feedback">Feedback</a> &middot; <a href="/partners">Partner with us</a> &middot; <a href="/terms">Terms &amp; refunds</a> &middot; <a href="/privacy">Privacy</a><br>RoxRaceAlerts is operated by ${SELLER_ADDRESS} &middot; <a href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a></small></p>
+<p><small>Independent HYROX ticket-availability alerts. Not affiliated with HYROX or vivenu. &middot; <a href="/about">About</a> &middot; <a href="/hyrox-schedule">Race schedule</a> &middot; <a href="/guides/sold-out-hyrox-tickets">Sold-out tickets</a> &middot; <a href="/guides/hyrox-ticket-sale-dates">Sale dates</a> &middot; <a href="/guides/hyrox-ticket-types">Ticket types</a> &middot; <a href="/guides/hyrox-spectator-tickets">Spectator tickets</a> &middot; <a href="/tickets-back">Tickets that came back</a> &middot; <a href="/supporters">For gyms</a> &middot; <a href="/feedback">Feedback</a> &middot; <a href="${TRUSTPILOT_REVIEW_URL}" target="_blank" rel="noopener">Review us on Trustpilot</a> &middot; <a href="/partners">Partner with us</a> &middot; <a href="/terms">Terms &amp; refunds</a> &middot; <a href="/privacy">Privacy</a><br>RoxRaceAlerts is operated by ${SELLER_ADDRESS} &middot; <a href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a></small></p>
 <style>.email-hint{font-size:0.9rem;color:#9a6700;margin:6px 0}.email-hint button,.email-hint button:hover{background:none;color:#0645ad;border:0;padding:0;margin:0;font-size:inherit;text-decoration:underline;cursor:pointer}</style>
 <script>
 // "Did you mean name@gmail.com?" under any email field that looks mistyped; one tap takes the fix.
@@ -1545,7 +1549,7 @@ async function handleSignupPage(req: Request, env: Env, previewPartners = false)
   const { card: sponsorsCard, rails: sponsorRails } = await renderSponsors(req, env, previewPartners);
   const events = await listDirectoryEvents(env);
   const seo = homeSeo(env);
-  const faq = homeFaqHtml();
+  const faq = (await athleteQuotesHtml(env)) + homeFaqHtml();
   const supportersCard = await renderSupportersCard(env);
 
   const searchBox = `<div class="row">
@@ -5185,6 +5189,8 @@ async function handleGotTicket(req: Request, env: Env): Promise<Response> {
         </label>
         <button type="submit">Send</button>
       </form>
+      <p>Or tell other athletes directly:</p>
+      <p><a href="${TRUSTPILOT_REVIEW_URL}" target="_blank" rel="noopener" style="display:inline-block;background:#00b67a;color:#fff;padding:12px 18px;border-radius:6px;font-weight:600;text-decoration:none">Write a review on Trustpilot</a></p>
       <p><a href="/my-alerts">Back to my alerts</a></p>
     </div>`,
     { "Set-Cookie": sessionCookieHeader(token) }
@@ -7715,6 +7721,7 @@ const SUNDAY_LINE = "Sunday is the day most supporters want: 6 in 10 spectator a
 const hasSpectatorPage = (ev: DirectoryEvent) => !/youngstars/i.test(ev.title);
 
 async function handleSpectatorPage(req: Request, env: Env, slug: string): Promise<Response> {
+  const quotesHtml = await athleteQuotesHtml(env);
   const events = await listDirectoryEvents(env);
   const ev = events.find((e) => e.slug === slug);
   if (!ev) {
@@ -7862,6 +7869,7 @@ async function handleSpectatorPage(req: Request, env: Env, slug: string): Promis
       } and we tell you the moment one is available again. Buying always happens on ${official}.</p>
       <p><a href="/hyrox/${ev.slug}">HYROX ${escapeHtml(city)} ${year}: athlete tickets, dates and venue</a> &middot; <a href="/guides/hyrox-spectator-tickets">How HYROX spectator tickets work</a></p>
     </div>
+    ${quotesHtml}
     <div class="card faq"><h2>HYROX ${escapeHtml(city)} spectator tickets: questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
     ${
       others.length
@@ -7878,6 +7886,7 @@ async function handleSpectatorPage(req: Request, env: Env, slug: string): Promis
 }
 
 async function handleRacePage(req: Request, env: Env, slug: string): Promise<Response> {
+  const quotesHtml = await athleteQuotesHtml(env);
   const events = await listDirectoryEvents(env);
   const ev = events.find((e) => e.slug === slug);
   const past = await listPastRaces(env, events);
@@ -8125,6 +8134,7 @@ async function handleRacePage(req: Request, env: Env, slug: string): Promise<Res
     ${ticketsHtml}
     ${spectatorHtml}
     ${guideHtml}
+    ${quotesHtml}
     <div class="card faq"><h2>HYROX ${escapeHtml(city)} tickets: questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
     ${supportersHtml}
     <div class="card race-links"><h2>Other upcoming HYROX races</h2>
@@ -8589,6 +8599,7 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
             .join("")}</ul></div>`
         : ""
     }
+    ${await athleteQuotesHtml(env)}
     <div class="card faq"><h2>Questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
     <div class="card race-links"><h2>Spectator tickets by race</h2>
       <p class="hint">Races with tickets on sale now. Each page shows whether spectator tickets are available and lets you set an alert.</p>
@@ -9275,6 +9286,28 @@ async function handleFeedback(req: Request, env: Env): Promise<Response> {
 }
 
 const TRUSTPILOT_REVIEW_URL = "https://www.trustpilot.com/evaluate/roxracealerts.com";
+const TRUSTPILOT_PROFILE_URL = "https://www.trustpilot.com/review/roxracealerts.com";
+
+/** "What athletes say" (2026-12-09): the comments the admin ticked "Show on site" in /admin/feedback
+ * (feedback.show_on_site = 1), shown without name or email, plus how many people told us they got
+ * their ticket. Until then 25 people had said so and nothing of it was visible to a visitor. Empty
+ * when no comment is ticked. No review stars for Google: it ignores ratings a site collects about itself. */
+async function athleteQuotesHtml(env: Env): Promise<string> {
+  const { results } = await env.DB.prepare("SELECT message, created_at FROM feedback WHERE show_on_site = 1 ORDER BY length(message) DESC, id DESC LIMIT 4")
+    .all<any>()
+    .catch(() => ({ results: [] as any[] }));
+  if (!results?.length) return "";
+  const got = await env.DB.prepare("SELECT COUNT(DISTINCT subscriber_id) AS n FROM subscriptions WHERE purchased_at IS NOT NULL")
+    .first<any>()
+    .catch(() => null);
+  const n = Number(got?.n) || 0;
+  const month = (d: string) => new Date(`${String(d).slice(0, 10)}T00:00:00Z`).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+  return `<div class="card quotes"><h2>What athletes say</h2>
+    ${n >= 10 ? `<p class="hint"><b>${n}</b> people have told us they got their ticket after an alert.</p>` : ""}
+    ${results.map((r: any) => `<blockquote>&ldquo;${escapeHtml(truncate(String(r.message).replace(/\s+/g, " ").trim(), 220))}&rdquo;<small>RoxRaceAlerts user, ${escapeHtml(month(r.created_at))}</small></blockquote>`).join("")}
+    <p class="hint"><a href="${TRUSTPILOT_PROFILE_URL}" target="_blank" rel="noopener">Reviews on Trustpilot</a> &middot; <a href="${TRUSTPILOT_REVIEW_URL}" target="_blank" rel="noopener">Write a review</a></p>
+  </div>`;
+}
 
 /** Read-only log of feedback submitted via /feedback, plus a delete
  * button to clean up spam/duplicates. Private - nothing here is public.
@@ -9284,14 +9317,20 @@ async function handleFeedbackAdminPage(req: Request, env: Env): Promise<Response
   const token = new URL(req.url).searchParams.get("token") || "";
   if (token !== env.WEBHOOK_SECRET) return new Response("Unauthorized", { status: 401 });
 
-  const { results } = await env.DB.prepare("SELECT id, message, email, created_at FROM feedback ORDER BY created_at DESC LIMIT 100").all<any>();
+  const { results } = await env.DB.prepare("SELECT * FROM feedback ORDER BY created_at DESC LIMIT 100").all<any>();
 
   const rows = (results || [])
     .map(
       (r: any) => `<div class="card">
-        <p><small>${escapeHtml(r.created_at)}${r.email ? ` &middot; ${escapeHtml(r.email)}` : ""}</small></p>
+        <p><small>${escapeHtml(r.created_at)}${r.email ? ` &middot; ${escapeHtml(r.email)}` : ""}${r.show_on_site ? ` &middot; <b style="color:#1e7e34">shown on the site</b>` : ""}</small></p>
         <p>${escapeHtml(r.message).replace(/\n/g, "<br>")}</p>
-        <form method="POST" action="/admin/feedback/dismiss">
+        <form method="POST" action="/admin/feedback/show" style="display:inline-block;margin-right:8px">
+          <input type="hidden" name="token" value="${escapeHtml(token)}">
+          <input type="hidden" name="id" value="${r.id}">
+          <input type="hidden" name="show" value="${r.show_on_site ? "0" : "1"}">
+          <button type="submit">${r.show_on_site ? "Hide from site" : "Show on site (no name)"}</button>
+        </form>
+        <form method="POST" action="/admin/feedback/dismiss" style="display:inline-block">
           <input type="hidden" name="token" value="${escapeHtml(token)}">
           <input type="hidden" name="id" value="${r.id}">
           <button type="submit">Delete</button>
@@ -9305,6 +9344,15 @@ async function handleFeedbackAdminPage(req: Request, env: Env): Promise<Response
     `${adminNav(token, "feedback")}${rows || `<div class="card"><p>Nothing yet.</p></div>`}`,
     { "cache-control": "private, no-store" }
   );
+}
+
+/** Admin ticks a comment to appear (without name or email) in the "What athletes say" box. */
+async function handleFeedbackShow(req: Request, env: Env): Promise<Response> {
+  const form = await req.formData();
+  const token = String(form.get("token") || "");
+  if (token !== env.WEBHOOK_SECRET) return new Response("Unauthorized", { status: 401 });
+  await env.DB.prepare("UPDATE feedback SET show_on_site = ? WHERE id = ?").bind(form.get("show") === "1" ? 1 : 0, String(form.get("id") || "")).run();
+  return Response.redirect(`${env.SITE_URL}/admin/feedback?token=${encodeURIComponent(token)}`, 303);
 }
 
 async function handleFeedbackDismiss(req: Request, env: Env): Promise<Response> {
@@ -11233,6 +11281,7 @@ Unsubscribe: ${unsub}`;
       if (url.pathname === "/admin/subscribers" && req.method === "GET") return await handleSubscribersAdminPage(req, env);
       if (url.pathname === "/admin/analytics" && req.method === "GET") return await handleAnalyticsAdminPage(req, env);
       if (url.pathname === "/admin/feedback/dismiss" && req.method === "POST") return await handleFeedbackDismiss(req, env);
+      if (url.pathname === "/admin/feedback/show" && req.method === "POST") return await handleFeedbackShow(req, env);
       return new Response("Not found", { status: 404 });
     } catch (e: any) {
       console.error(e);

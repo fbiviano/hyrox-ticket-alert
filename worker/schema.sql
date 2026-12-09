@@ -429,7 +429,10 @@ CREATE TABLE IF NOT EXISTS feedback (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   message TEXT NOT NULL,
   email TEXT,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  -- 1 = the admin ticked "Show on site": the message appears, without name or email, in the
+  -- "What athletes say" box (2026-12-09). ALTER TABLE feedback ADD COLUMN show_on_site INTEGER NOT NULL DEFAULT 0;
+  show_on_site INTEGER NOT NULL DEFAULT 0
 );
 
 -- A hand-prepared queue of Instagram post graphics for the site's own
