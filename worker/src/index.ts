@@ -4720,11 +4720,18 @@ const CROWD_CANDIDATES_SQL = `WITH crowd AS (
   SELECT s.*, c.event_name AS crowd_event, MAX(c.n) AS crowd_n
   FROM subscribers s
   JOIN subscriptions x ON x.subscriber_id = s.id AND x.purchased_at IS NULL AND upper(x.ticket_name) LIKE '%SPECTATOR%'
-    AND (x.event_date IS NULL OR x.event_date >= date('now'))
+    -- Race not over yet: its last day from the race directory, else 3 days after the first day
+    -- (subscriptions.event_date is the first day, and races run over several days).
+    AND (x.event_date IS NULL OR COALESCE(
+      (SELECT MAX(d.event_end_date) FROM event_directory d WHERE d.shop_url = x.shop_url OR d.shop_url = x.shop_url || '?useEmbed=true'),
+      date(x.event_date, '+3 days')) >= date('now'))
   JOIN crowd c ON c.event_name = x.event_name
   WHERE s.verified = 1
     AND NOT EXISTS(SELECT 1 FROM crowd_sent cs WHERE cs.subscriber_id = s.id)
-    AND NOT ${hasTicketPrioritySql("s.id", "x.event_name")}
+    -- Free people only (his rule): anyone who ever bought any Priority is left out.
+    AND NOT EXISTS(SELECT 1 FROM race_priority r WHERE r.subscriber_id = s.id)
+    AND NOT EXISTS(SELECT 1 FROM ticket_priority t WHERE t.subscriber_id = s.id)
+    AND NOT EXISTS(SELECT 1 FROM season_pass p WHERE p.subscriber_id = s.id)
   GROUP BY s.id ORDER BY s.id`;
 
 async function ensureCrowdTable(env: Env): Promise<void> {
