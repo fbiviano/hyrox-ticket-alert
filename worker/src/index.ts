@@ -4367,19 +4367,25 @@ async function handleUpdateButton(env: Env, cb: any): Promise<void> {
 // /review_test (to ADMIN_EMAIL), /review_send (asks, then a button sends to all at once - ~22 people),
 // /review_status. kv_meta "review_ask_sent" = ids already sent, so it is once per person.
 // ---------------------------------------------------------------------------
-const REVIEW_ASK_SUBJECT = "Did the alert work for you?";
+const REVIEW_ASK_SUBJECT = "You got your ticket!";
 
-function reviewAskContent(): { html: string; text: string } {
+/** The admin's final text (2026-12-09). "Hey HYROX fan," for people whose bought ticket was a spectator one. */
+function reviewAskContent(spectator: boolean): { html: string; text: string } {
+  const hello = spectator ? "Hey HYROX fan," : "Hey HYROX athlete,";
+  const lines = [
+    "You told us you grabbed your HYROX ticket after one of our alerts, and honestly, that made my day. I built RoxRaceAlerts because I kept missing tickets myself, so every time it works for someone, it means a lot.",
+    "Can I ask you a small favour? Tell other athletes how it went. Just one line, good or bad, I read every single one.",
+  ];
+  const after = "And if there's anything I should improve, just hit reply. It comes straight to me.";
   const p = (t: string) => `<p style="margin:0 0 14px">${t}</p>`;
   const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.55;color:#222;max-width:560px">
-    ${p("Hi,")}
-    ${p("You told us you got your HYROX ticket after one of our alerts. That's exactly why I built RoxRaceAlerts, so thank you for letting me know.")}
-    ${p("Could you do me a small favour? Write one line about how it went. Good or bad, I read everything.")}
-    <p style="margin:18px 0"><a href="${TRUSTPILOT_REVIEW_URL}" style="display:inline-block;background:#00b67a;color:#fff;padding:12px 18px;border-radius:6px;font-weight:bold;text-decoration:none">Write a review on Trustpilot</a></p>
-    ${p("Or just reply to this email if you prefer.")}
-    ${p("Enjoy the race!<br>Francesco")}
+    ${p(hello)}
+    ${lines.map((l) => p(escapeHtml(l))).join("")}
+    <p style="margin:18px 0"><a href="${TRUSTPILOT_REVIEW_URL}" style="display:inline-block;background:#00b67a;color:#fff;padding:12px 18px;border-radius:6px;font-weight:bold;text-decoration:none">Share your experience on Trustpilot</a></p>
+    ${p(escapeHtml(after))}
+    ${p("See you at the race,<br>Francesco")}
   </div>`;
-  const text = `Hi,\n\nYou told us you got your HYROX ticket after one of our alerts. That's exactly why I built RoxRaceAlerts, so thank you for letting me know.\n\nCould you do me a small favour? Write one line about how it went. Good or bad, I read everything.\n\nWrite a review on Trustpilot: ${TRUSTPILOT_REVIEW_URL}\n\nOr just reply to this email if you prefer.\n\nEnjoy the race!\nFrancesco`;
+  const text = `${hello}\n\n${lines.join("\n\n")}\n\nShare your experience on Trustpilot: ${TRUSTPILOT_REVIEW_URL}\n\n${after}\n\nSee you at the race,\nFrancesco`;
   return { html, text };
 }
 
@@ -4393,12 +4399,14 @@ async function reviewAskSentIds(env: Env): Promise<number[]> {
 }
 
 /** Got their ticket, still subscribed, never wrote feedback, not asked yet. */
-async function reviewAskRecipients(env: Env): Promise<{ id: number; email: string }[]> {
+async function reviewAskRecipients(env: Env): Promise<{ id: number; email: string; spectator: number }[]> {
   const sent = new Set(await reviewAskSentIds(env));
   const { results } = await env.DB.prepare(
-    `SELECT DISTINCT s.id, s.email FROM subscribers s JOIN subscriptions sub ON sub.subscriber_id = s.id
+    `SELECT s.id, s.email, MIN(CASE WHEN upper(sub.ticket_name) LIKE '%SPECTATOR%' THEN 1 ELSE 0 END) AS spectator
+     FROM subscribers s JOIN subscriptions sub ON sub.subscriber_id = s.id
      WHERE s.verified = 1 AND sub.purchased_at IS NOT NULL
-       AND lower(s.email) NOT IN (SELECT lower(email) FROM feedback WHERE email IS NOT NULL)`
+       AND lower(s.email) NOT IN (SELECT lower(email) FROM feedback WHERE email IS NOT NULL)
+     GROUP BY s.id, s.email`
   ).all<any>();
   return (results || []).filter((r: any) => !sent.has(r.id) && !(env.ADMIN_EMAIL && r.email.toLowerCase() === env.ADMIN_EMAIL.toLowerCase()));
 }
@@ -4411,17 +4419,20 @@ async function handleReviewAskCommand(env: Env, text: string): Promise<void> {
       body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID, text: t, ...(markup ? { reply_markup: markup } : {}) }),
     });
   const cmd = text.split(/[\s@]/)[0].toLowerCase();
-  const c = reviewAskContent();
   if (cmd === "/review_test") {
     if (!env.ADMIN_EMAIL) return void (await reply("ADMIN_EMAIL is not set."));
-    await sendEmail(env, env.ADMIN_EMAIL, REVIEW_ASK_SUBJECT, c.html, c.text, { fromName: "Francesco from RoxRaceAlerts", replyTo: SUPPORT_EMAIL });
-    await reply(`Test sent to ${env.ADMIN_EMAIL}. Send /review_send when it looks right.`);
+    for (const spectator of [false, true]) {
+      const c = reviewAskContent(spectator);
+      await sendEmail(env, env.ADMIN_EMAIL, REVIEW_ASK_SUBJECT, c.html, c.text, { fromName: "Francesco from RoxRaceAlerts", replyTo: SUPPORT_EMAIL });
+    }
+    await reply(`Two tests sent to ${env.ADMIN_EMAIL} (athlete and spectator greeting). Send /review_send when they look right.`);
     return;
   }
   if (cmd === "/review_send") {
     const list = await reviewAskRecipients(env);
     if (!list.length) return void (await reply("Nobody left to ask."));
-    await reply(`Send "${REVIEW_ASK_SUBJECT}" to ${list.length} people who got their ticket and never left a comment?`, {
+    const fans = list.filter((r) => r.spectator).length;
+    await reply(`Send "${REVIEW_ASK_SUBJECT}" to ${list.length} people who got their ticket and never left a comment? (${list.length - fans} athletes, ${fans} spectators)`, {
       inline_keyboard: [[{ text: `📨 Send to ${list.length}`, callback_data: "rev:send" }]],
     });
     return;
@@ -4443,11 +4454,11 @@ async function handleReviewAskButton(env: Env, cb: any): Promise<void> {
   if (!env.TELEGRAM_CHAT_ID || String(cb.from?.id) !== String(env.TELEGRAM_CHAT_ID) || cb.data !== "rev:send") return void (await answer("Not allowed."));
   const list = await reviewAskRecipients(env);
   await answer(`Sending to ${list.length}...`);
-  const c = reviewAskContent();
   const sent = await reviewAskSentIds(env);
   let ok = 0;
   for (const r of list) {
     try {
+      const c = reviewAskContent(!!r.spectator);
       await sendEmail(env, r.email, REVIEW_ASK_SUBJECT, c.html, c.text, { fromName: "Francesco from RoxRaceAlerts", replyTo: SUPPORT_EMAIL });
       ok++;
     } catch (e) {
