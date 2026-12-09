@@ -498,7 +498,9 @@ button:hover{background:#333}
 small{color:#666}
 a{color:#111}
 .consent{font-size:0.85rem;color:#555;margin-top:14px}
-.spec-crowd{margin:12px 0 0;padding:10px 12px;border-radius:8px;background:#fff4e5;border:1px solid #ffd7a3;font-size:14px}
+.spec-crowd{margin:14px 0 0;padding:12px 14px;border-radius:10px;background:#111;color:#fff;font-size:14px;line-height:1.35}
+.spec-crowd b{display:block;font-size:19px;font-weight:800}
+.spec-crowd span{color:#ffb347;font-weight:600}
 .plan-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
 @media(max-width:560px){.plan-grid{grid-template-columns:1fr}}
 .plan{border:1px solid #e2e2e2;border-radius:10px;padding:14px;background:#fff;display:flex;flex-direction:column}
@@ -968,8 +970,8 @@ const RESOLVE_SCRIPT = `<script>
     var spec = false;
     for (var i = 0; i < boxes.length; i++) if (String(boxes[i].getAttribute('data-name')).toUpperCase().indexOf('SPECTATOR') >= 0) spec = true;
     line.hidden = !(spec && specWatchers >= 5 && !pickerInfo.covered);
-    line.innerHTML = '&#128064; <b>' + specWatchers + ' people</b> are watching spectator tickets for this race. ' +
-      'When one comes back, free alerts reach all of them at the same time. <b>Priority alerts you first</b>, with a WhatsApp notification.';
+    line.innerHTML = '<b>&#128064; ' + specWatchers + ' people are watching these spectator tickets</b>' +
+      '<span>&#9889; Priority alerts you before them.</span>';
   }
   out.addEventListener('change', function(e) {
     if (e.target && e.target.name === 'ticket') { checkFreeLimit(); checkSpecPrice(); checkSpecCrowd(); }
@@ -8016,7 +8018,7 @@ async function handleSpectatorPage(req: Request, env: Env, slug: string): Promis
         <li><span>Where to buy</span><span>${official}</span></li>
       </ul>
       ${spectatorAll.length ? `<p class="hint">Last status we saw in the official HYROX shop${spectatorSold ? `: ${spectatorSold} of ${spectatorAll.length} sold out` : ""}. Free tickets for young children are not counted.</p>` : ""}
-      ${specCrowd >= 5 ? `<p class="spec-crowd">&#128064; <b>${specCrowd} people</b> are watching ${escapeHtml(city)} spectator tickets. When one comes back, free alerts reach all of them at the same time. <b>Priority alerts you first</b>, with a WhatsApp notification.</p>` : ""}
+      ${specCrowd >= 5 ? `<p class="spec-crowd"><b>&#128064; ${specCrowd} people are watching ${escapeHtml(city)} spectator tickets</b><span>&#9889; Priority alerts you before them.</span></p>` : ""}
       ${cta}
     </div>
     <div class="card">
