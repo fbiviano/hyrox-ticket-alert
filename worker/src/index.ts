@@ -132,6 +132,11 @@ const IG_FOLLOW_TEXT = `\n\nUpcoming ticket dates on Instagram: ${IG_PROFILE_URL
 async function sendEmail(env: Env, to: string, subject: string, html: string, text: string, opts: { fromName?: string; replyTo?: string } = {}) {
   if (env.EMAIL_DRY_RUN === "1") {
     // Staging: behave as if sent (so every flow runs like production) but never mail anyone.
+    // Test hook for the alert retry: an address starting "fail-once" is refused the first time.
+    if (to.startsWith("fail-once") && !(await env.DB.prepare("SELECT 1 FROM email_log WHERE to_address = ? AND subject = ? AND ok = 0").bind(to, subject).first())) {
+      await env.DB.prepare("INSERT INTO email_log (to_address, subject, ok, error) VALUES (?, ?, 0, '429 test refusal')").bind(to, subject).run();
+      throw new Error("Resend send failed: 429 test refusal");
+    }
     await env.DB.prepare("INSERT INTO email_log (to_address, subject, ok, error) VALUES (?, ?, 1, ?)").bind(to, subject, `dry run - not sent | ${text.slice(0, 1500)}`).run();
     return;
   }
@@ -416,8 +421,68 @@ async function sendDueFreeTicketAlerts(env: Env): Promise<void> {
   }
 }
 
-/** The "ticket available" alert to one subscriber, on every channel they've set up. */
-async function sendTicketAlert(env: Env, row: any, eventName: string, ticketName: string, link: string, upsellMinutes: number | null = null): Promise<boolean> {
+// ---------------------------------------------------------------------------
+// Alert retry: a "ticket available" email the mail service refused for a passing reason (its limit,
+// an outage, a network error) is tried again instead of being lost - on 2026-12-06 its daily limit
+// swallowed alerts for hours. Tried again after 2, 4, 8 ... minutes (at most hourly) for six hours,
+// and only while the ticket is still available: a late alert for a ticket that is gone helps nobody,
+// and the next time it comes back the normal alert goes out anyway. Email only - WhatsApp and
+// Telegram already went out with the first try. Table alert_retries is created on first use.
+// ---------------------------------------------------------------------------
+const ALERT_RETRY_HOURS = 6;
+
+function retryableSendError(e: unknown): boolean {
+  const m = String(e).match(/Resend send failed: (\d{3})/);
+  if (!m) return true; // never reached the mail service
+  const code = Number(m[1]);
+  return code === 429 || code >= 500; // other refusals (bad address ...) would fail again
+}
+
+async function queueAlertRetry(env: Env, subscriptionId: number, link: string, upsellMinutes: number | null): Promise<void> {
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS alert_retries (id INTEGER PRIMARY KEY AUTOINCREMENT, subscription_id INTEGER NOT NULL UNIQUE, link TEXT, upsell_minutes INTEGER, attempts INTEGER NOT NULL DEFAULT 0, next_try_at TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')))"
+  ).run();
+  await env.DB.prepare("INSERT OR IGNORE INTO alert_retries (subscription_id, link, upsell_minutes, next_try_at) VALUES (?, ?, ?, datetime('now', '+2 minutes'))")
+    .bind(subscriptionId, link || null, upsellMinutes)
+    .run();
+}
+
+async function retryTicketAlerts(env: Env): Promise<void> {
+  let due: any[];
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT r.id, r.subscription_id, r.link, r.upsell_minutes, r.attempts,
+         r.created_at < datetime('now', '-${ALERT_RETRY_HOURS} hours') AS too_old,
+         sub.event_name, sub.ticket_name, sub.purchased_at, s.email, s.unsubscribe_token, s.verified,
+         (SELECT MAX(ct.last_status = 'available') FROM community_tickets ct WHERE ct.event_name = sub.event_name AND ct.ticket_name = sub.ticket_name) AS available
+       FROM alert_retries r
+       LEFT JOIN subscriptions sub ON sub.id = r.subscription_id
+       LEFT JOIN subscribers s ON s.id = sub.subscriber_id
+       WHERE r.next_try_at <= datetime('now') LIMIT 25`
+    ).all<any>();
+    due = results || [];
+  } catch {
+    return; // no table yet = nothing was ever queued
+  }
+  for (const r of due) {
+    const drop = () => env.DB.prepare("DELETE FROM alert_retries WHERE id = ?").bind(r.id).run();
+    if (r.too_old || !r.email || !r.verified || r.purchased_at || !r.available) {
+      await drop();
+      continue;
+    }
+    const row = { email: r.email, unsubscribe_token: r.unsubscribe_token, sub_id: r.subscription_id };
+    if (await sendTicketAlert(env, row, r.event_name, r.ticket_name, r.link || "", r.upsell_minutes, true)) {
+      await drop();
+    } else {
+      const wait = Math.min(60, 2 ** (r.attempts + 2));
+      await env.DB.prepare(`UPDATE alert_retries SET attempts = attempts + 1, next_try_at = datetime('now', '+${wait} minutes') WHERE id = ?`).bind(r.id).run();
+    }
+  }
+}
+
+/** The "ticket available" alert to one subscriber, on every channel they've set up.
+ * retry: a second try of a refused email (see "Alert retry") - email only, never queued again. */
+async function sendTicketAlert(env: Env, row: any, eventName: string, ticketName: string, link: string, upsellMinutes: number | null = null, retry = false): Promise<boolean> {
   const myAlertsLink = `${env.SITE_URL}/my-alerts?token=${row.unsubscribe_token}`;
   const up = upsellMinutes === null ? { html: "", text: "" } : priorityUpsell(env, row.unsubscribe_token, upsellMinutes, ticketCentsFor(env, [ticketName]));
   const unsubLink = `${env.SITE_URL}/unsubscribe?token=${row.unsubscribe_token}`;
@@ -429,8 +494,10 @@ async function sendTicketAlert(env: Env, row: any, eventName: string, ticketName
   // Every alert, not only after a happy comment: Trustpilot asks that all users get the same invitation.
   const reviewHtml = `<p><small>How are the alerts working for you? <a href="${TRUSTPILOT_REVIEW_URL}">Review RoxRaceAlerts on Trustpilot</a></small></p>`;
   const reviewText = `\n\nHow are the alerts working for you? Review RoxRaceAlerts on Trustpilot: ${TRUSTPILOT_REVIEW_URL}`;
-  if (row.whatsapp_phone) await sendWhatsAppAlert(env, row.whatsapp_phone, eventName, `${ticketName} is now available.`, link);
-  await sendTelegramAlert(env, row.telegram_chat_id, eventName, `${ticketName} is now available.`, link);
+  if (!retry) {
+    if (row.whatsapp_phone) await sendWhatsAppAlert(env, row.whatsapp_phone, eventName, `${ticketName} is now available.`, link);
+    await sendTelegramAlert(env, row.telegram_chat_id, eventName, `${ticketName} is now available.`, link);
+  }
   try {
     await sendEmail(
       env,
@@ -440,9 +507,14 @@ async function sendTicketAlert(env: Env, row: any, eventName: string, ticketName
       `${eventName}\n${ticketName} is now available.\n${link}${gotText}${up.text}${IG_FOLLOW_TEXT}${reviewText}\n\nManage my alerts: ${myAlertsLink}\nUnsubscribe from everything: ${unsubLink}`
     );
     await notifyAdminTelegram(env, row.email, `🎟️ ${eventName}\n${ticketName} is now available.\n${link}`);
+    // A fresh alert got through: an older refused one for the same watch is no longer needed.
+    if (!retry && row.sub_id) await env.DB.prepare("DELETE FROM alert_retries WHERE subscription_id = ?").bind(row.sub_id).run().catch(() => {});
     return true;
   } catch (e) {
     console.error(`Failed to email ${row.email}:`, e);
+    if (!retry && row.sub_id && retryableSendError(e)) {
+      await queueAlertRetry(env, row.sub_id, link, upsellMinutes).catch((err) => console.error("queueAlertRetry failed:", err));
+    }
     return false;
   }
 }
@@ -5691,7 +5763,13 @@ async function checkCommunityTickets(env: Env): Promise<void> {
     if (!snapshotDone.has(snapKey)) {
       snapshotDone.add(snapKey);
       const seen = new Map<string, string>();
-      for (const t of event.tickets) if (/spectator/i.test(t.name) && !seen.has(t.name)) seen.set(t.name, t.active ? ticketStatus(t) : "off");
+      // A name listed twice keeps its best copy (available, then sold_out, then off).
+      const rank: Record<string, number> = { available: 2, sold_out: 1, off: 0 };
+      for (const t of event.tickets) {
+        if (!/spectator/i.test(t.name)) continue;
+        const st = t.active ? ticketStatus(t) : "off";
+        if (!seen.has(t.name) || rank[st] > rank[seen.get(t.name)!]) seen.set(t.name, st);
+      }
       const tickets = [...seen];
       const prev = snapshots.get(snapKey);
       const same = !!prev && JSON.stringify(prev.tickets) === JSON.stringify(tickets);
@@ -5702,9 +5780,11 @@ async function checkCommunityTickets(env: Env): Promise<void> {
           .catch((e) => console.error("spectator snapshot failed:", e));
       }
     }
-    const ticket = event.tickets.find((t) => t.name === row.ticket_name);
-    if (!ticket) continue;
-    const newStatus = ticketStatus(ticket);
+    // Shops sometimes list the same ticket name twice (seen at Chicago: one copy sold out, one
+    // switched off), so stock on any copy counts - not only the first one.
+    const copies = event.tickets.filter((t) => t.name === row.ticket_name);
+    if (!copies.length) continue;
+    const newStatus = copies.some((t) => ticketStatus(t) === "available") ? "available" : "sold_out";
 
     if (row.last_status === "sold_out" && newStatus === "available") {
       // Kept for the public "tickets that came back" page and the homepage numbers.
@@ -11203,7 +11283,9 @@ async function instagramWeeklyReport(env: Env): Promise<string> {
 /** The frequent (every ~2 min) job: everything that must notice a change quickly. */
 async function runFrequentChecks(env: Env): Promise<void> {
   await Promise.allSettled([
-    checkCommunityTickets(env).then(() => sendDueFreeTicketAlerts(env)),
+    checkCommunityTickets(env)
+      .then(() => sendDueFreeTicketAlerts(env))
+      .then(() => retryTicketAlerts(env)),
     checkSaleWatches(env).then(() => sendDueFreeSaleAlerts(env)),
     refreshEventDirectorySaleStatus(env),
     checkAnnouncementReminders(env),
@@ -11581,6 +11663,7 @@ const worker = {
         await sendDueFreeSaleAlerts(env);
         await checkCommunityTickets(env);
         await sendDueFreeTicketAlerts(env);
+        await retryTicketAlerts(env);
         return jsonResponse({ ok: true });
       }
       if (url.pathname === "/admin/whatsapp/invite-waitlist" && req.method === "POST") {
