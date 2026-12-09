@@ -8660,8 +8660,8 @@ async function handleLocalSpectatorGuide(req: Request, env: Env, lang: LocalLang
             `<b>Attiva un avviso gratuito.</b> RoxRaceAlerts controlla lo shop ufficiale giorno e notte e ti avvisa appena un biglietto spettatore per quel giorno torna disponibile. Email e Telegram sono gratis; Priority (${price}, una tantum) ti avvisa per primo, anche su WhatsApp.`,
             "<b>Compra subito, solo sullo shop ufficiale.</b> Un biglietto tornato disponibile può sparire in meno di un'ora. Non pagare mai sconosciuti nei gruppi Facebook o WhatsApp.",
           ],
-          english: "Il sito e le email di avviso sono in inglese: basta scegliere la gara e il giorno, ci vuole un minuto.",
-          button: "Attiva un avviso gratuito",
+          english: "Clicca sulla tua gara, scegli il giorno e inserisci la tua email: ci vuole un minuto. Il sito e le email di avviso sono in inglese.",
+          button: "Scegli la tua gara e attiva un avviso gratuito",
           localRaces: "Gare in Italia",
           allRaces: "Biglietti spettatori per gara",
           allHint: "Gare con biglietti in vendita adesso. Ogni pagina mostra se i biglietti spettatori sono disponibili e permette di attivare un avviso.",
@@ -8694,8 +8694,8 @@ async function handleLocalSpectatorGuide(req: Request, env: Env, lang: LocalLang
             `<b>Activez une alerte gratuite.</b> RoxRaceAlerts surveille la billetterie officielle jour et nuit et vous prévient dès qu'un billet spectateur pour ce jour est de nouveau disponible. E-mail et Telegram sont gratuits ; Priority (${price}, paiement unique) vous prévient en premier, aussi sur WhatsApp.`,
             "<b>Achetez vite, uniquement sur la billetterie officielle.</b> Un billet remis en vente peut partir en moins d'une heure. Ne payez jamais des inconnus dans des groupes Facebook ou WhatsApp.",
           ],
-          english: "Le site et les e-mails d'alerte sont en anglais : il suffit de choisir la course et le jour, cela prend une minute.",
-          button: "Activer une alerte gratuite",
+          english: "Cliquez sur votre course, choisissez le jour et entrez votre e-mail : cela prend une minute. Le site et les e-mails d'alerte sont en anglais.",
+          button: "Choisir votre course et activer une alerte gratuite",
           localRaces: "Courses en France",
           allRaces: "Billets spectateur par course",
           allHint: "Courses avec des billets en vente maintenant. Chaque page indique si des billets spectateur sont disponibles et permet d'activer une alerte.",
@@ -8723,12 +8723,12 @@ async function handleLocalSpectatorGuide(req: Request, env: Env, lang: LocalLang
       <h2>${t.why}</h2><p>${t.whyText}</p>
       <h2>${t.how}</h2><ol>${t.steps.map((s) => `<li>${s}</li>`).join("")}</ol>
       <p class="hint">${escapeHtml(t.english)}</p>
-      <p><a href="/"><button type="button">${escapeHtml(t.button)}</button></a></p>
+      <p><a href="${local.length ? "#gare-locali" : others.length ? "#tutte-le-gare" : "/"}"><button type="button">${escapeHtml(t.button)}</button></a></p>
       <p class="hint">${escapeHtml(t.source)}</p>
     </div>
-    ${local.length ? `<div class="card race-links"><h2>${t.localRaces}</h2>${links(local)}</div>` : ""}
+    ${local.length ? `<div class="card race-links" id="gare-locali"><h2>${t.localRaces}</h2>${links(local)}</div>` : ""}
     <div class="card faq"><h2>${t.faqTitle}</h2>${t.faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
-    ${others.length ? `<div class="card race-links"><h2>${t.allRaces}</h2><p class="hint">${escapeHtml(t.allHint)}</p>${links(others)}</div>` : ""}`;
+    ${others.length ? `<div class="card race-links" id="tutte-le-gare"><h2>${t.allRaces}</h2><p class="hint">${escapeHtml(t.allHint)}</p>${links(others)}</div>` : ""}`;
   const path = LOCAL_SPECTATOR_PATHS[lang];
   const seo = articleSeo(env, path, t.title, t.description, t.faq);
   (seo.jsonLd?.[0] as any).inLanguage = lang;
