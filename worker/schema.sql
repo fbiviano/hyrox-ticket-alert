@@ -577,3 +577,12 @@ CREATE TABLE IF NOT EXISTS checkout_reminders (
   opened_at TEXT,
   paid_at TEXT
 );
+
+-- Spectator crowd email (2026-12-09): who got the one-off "N people are waiting for <race>
+-- spectator tickets" email, about which race and with which number (see sendCrowdEmails).
+CREATE TABLE IF NOT EXISTS crowd_sent (
+  subscriber_id INTEGER PRIMARY KEY,
+  event_name TEXT NOT NULL,
+  watchers INTEGER NOT NULL,
+  sent_at TEXT NOT NULL DEFAULT (datetime('now'))
+);

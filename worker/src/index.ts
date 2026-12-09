@@ -2719,6 +2719,7 @@ async function handleTelegramWebhook(req: Request, env: Env): Promise<Response> 
       if (data.startsWith("ig:")) await handleIgDraftButton(env, update.callback_query);
       else if (data.startsWith("upd:")) await handleUpdateButton(env, update.callback_query);
       else if (data.startsWith("nud:")) await handleNudgeButton(env, update.callback_query);
+      else if (data.startsWith("crd:")) await handleCrowdButton(env, update.callback_query);
       else if (data.startsWith("rev:")) await handleReviewAskButton(env, update.callback_query);
     } catch (e) {
       console.error("Telegram button failed:", e);
@@ -2741,6 +2742,10 @@ async function handleTelegramWebhook(req: Request, env: Env): Promise<Response> 
     }
     if (env.TELEGRAM_CHAT_ID && chatId === String(env.TELEGRAM_CHAT_ID) && /^\/wa_notice_send\b/i.test(text)) {
       await sendWhatsAppPriorityNotice(env);
+      return new Response("ok");
+    }
+    if (env.TELEGRAM_CHAT_ID && chatId === String(env.TELEGRAM_CHAT_ID) && /^\/crowd_/i.test(text)) {
+      await handleCrowdCommand(env, text);
       return new Response("ok");
     }
     if (env.TELEGRAM_CHAT_ID && chatId === String(env.TELEGRAM_CHAT_ID) && /^\/nudge_/i.test(text)) {
@@ -4689,6 +4694,197 @@ async function handleNudgeButton(env: Env, cb: any): Promise<void> {
   await env.DB.prepare("INSERT OR REPLACE INTO kv_meta (key, value) VALUES ('nudge_email', 'on')").run();
   await answer("Switched on.");
   await pingAdmin(env, `📨 Priority email switched on (from ${UPDATE_EMAIL_SWISS_HOURS[0]}:00 Swiss time, ${NUDGE_PER_DAY} a day at most). /nudge_status shows progress, /nudge_stop stops it.`);
+}
+
+// ---------------------------------------------------------------------------
+// Spectator crowd email (2026-12-09, his idea and approved text): one one-off email to free people
+// watching spectator tickets at a race where at least CROWD_MIN people do - "N people are waiting
+// for <race> spectator tickets, Priority gets the alert first". Same number as the site's crowd bar.
+// Started from the admin's Telegram (/crowd_test, /crowd_start, /crowd_stop, /crowd_status); it
+// switches itself off when everyone has had it (not sent to later sign-ups). Races with
+// CROWD_BIG_MIN+ watchers are the main group, smaller ones his test group; /crowd_status splits them.
+// ---------------------------------------------------------------------------
+const CROWD_MIN = 5;
+/** "3 minutes" - the head start as configured on this server. */
+function PRIORITY_FREE_DELAY_LABEL(env: Env): string {
+  const m = Math.round(priorityDelayMs(env) / 60000) || 3;
+  return `${m} minute${m === 1 ? "" : "s"}`;
+}
+const CROWD_BIG_MIN = 15;
+
+/** One row per free, confirmed person: their most-watched spectator race (crowd_event, crowd_n). */
+const CROWD_CANDIDATES_SQL = `WITH crowd AS (
+    SELECT event_name, COUNT(DISTINCT subscriber_id) AS n FROM subscriptions
+    WHERE purchased_at IS NULL AND upper(ticket_name) LIKE '%SPECTATOR%'
+    GROUP BY event_name HAVING COUNT(DISTINCT subscriber_id) >= ${CROWD_MIN})
+  SELECT s.*, c.event_name AS crowd_event, MAX(c.n) AS crowd_n
+  FROM subscribers s
+  JOIN subscriptions x ON x.subscriber_id = s.id AND x.purchased_at IS NULL AND upper(x.ticket_name) LIKE '%SPECTATOR%'
+    AND (x.event_date IS NULL OR x.event_date >= date('now'))
+  JOIN crowd c ON c.event_name = x.event_name
+  WHERE s.verified = 1
+    AND NOT EXISTS(SELECT 1 FROM crowd_sent cs WHERE cs.subscriber_id = s.id)
+    AND NOT ${hasTicketPrioritySql("s.id", "x.event_name")}
+  GROUP BY s.id ORDER BY s.id`;
+
+async function ensureCrowdTable(env: Env): Promise<void> {
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS crowd_sent (subscriber_id INTEGER PRIMARY KEY, event_name TEXT NOT NULL, watchers INTEGER NOT NULL, sent_at TEXT NOT NULL DEFAULT (datetime('now')))"
+  ).run();
+}
+
+/** The email for one person about one race. `watchers` includes them. */
+async function crowdEmailContent(env: Env, s: any, eventName: string, watchers: number, sample = false): Promise<{ subject: string; html: string; text: string }> {
+  const race = shortRaceName(eventName);
+  // A sample goes to the admin, who may not watch this race: show what a spectator-only watcher pays.
+  const price = money(sample ? ticketCentsFor(env, ["SPECTATOR"]) : await ticketPriorityCents(env, s.id, eventName));
+  const others = watchers - 1;
+  const myAlerts = `${env.SITE_URL}/my-alerts?token=${s.unsubscribe_token}`;
+  const unsub = `${env.SITE_URL}/unsubscribe?token=${s.unsubscribe_token}`;
+  const subject = `${watchers} people are waiting for ${race.city} spectator tickets`;
+  const button = `Get Priority for ${race.city} - ${price}`;
+  const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.55;color:#222;max-width:560px">
+<p>Hey HYROX fan,</p>
+<p>You're watching spectator tickets for <b>${escapeHtml(race.name)}</b>. So are <b>${others} other people</b>.</p>
+<p>When a ticket comes back, it's usually one or two, and they go in minutes.</p>
+<p>With <b>Priority</b> you get the alert <b>${PRIORITY_FREE_DELAY_LABEL(env)} before everyone on the free plan</b>, by email and WhatsApp.</p>
+<p><a href="${myAlerts}" style="display:inline-block;background:#f5b400;color:#111;font-weight:bold;padding:10px 16px;border-radius:8px;text-decoration:none">&#9889; ${escapeHtml(button)}</a></p>
+<p style="font-size:14px;color:#555">One-off payment, no subscription. Your free alerts stay on either way.</p>
+<p style="margin-top:24px">Francesco<br>RoxRaceAlerts</p>
+<p style="margin-top:28px;font-size:12px;color:#888"><a href="${myAlerts}" style="color:#888">Manage my alerts</a> &middot; <a href="${unsub}" style="color:#888">Unsubscribe</a></p>
+</div>`;
+  const text = `Hey HYROX fan,
+
+You're watching spectator tickets for ${race.name}. So are ${others} other people.
+
+When a ticket comes back, it's usually one or two, and they go in minutes.
+
+With Priority you get the alert ${PRIORITY_FREE_DELAY_LABEL(env)} before everyone on the free plan, by email and WhatsApp.
+
+${button}: ${myAlerts}
+
+One-off payment, no subscription. Your free alerts stay on either way.
+
+Francesco
+RoxRaceAlerts
+
+Unsubscribe: ${unsub}`;
+  return { subject, html, text };
+}
+
+async function crowdWaiting(env: Env): Promise<{ big: number; small: number }> {
+  await ensureCrowdTable(env);
+  const r = await env.DB.prepare(
+    `SELECT SUM(CASE WHEN crowd_n >= ${CROWD_BIG_MIN} THEN 1 ELSE 0 END) AS big, SUM(CASE WHEN crowd_n < ${CROWD_BIG_MIN} THEN 1 ELSE 0 END) AS small FROM (${CROWD_CANDIDATES_SQL})`
+  ).first<any>();
+  return { big: Number(r?.big) || 0, small: Number(r?.small) || 0 };
+}
+
+/** Part of the frequent checks: while switched on, sends the next few; off again when nobody is left. */
+async function sendCrowdEmails(env: Env): Promise<void> {
+  const row = await env.DB.prepare("SELECT value FROM kv_meta WHERE key = 'crowd_email'").first<any>();
+  if (row?.value !== "on" || !priorityPublic(env)) return;
+  await ensureCrowdTable(env);
+  const { results } = await env.DB.prepare(`${CROWD_CANDIDATES_SQL} LIMIT 10`).all<any>();
+  if (!results || !results.length) {
+    await env.DB.prepare("INSERT OR REPLACE INTO kv_meta (key, value) VALUES ('crowd_email', 'off')").run();
+    const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM crowd_sent").first<any>();
+    await pingAdmin(env, `📨 Spectator crowd email finished: sent to ${Number(n?.n) || 0} people. /crowd_status shows who bought after it.`);
+    return;
+  }
+  for (const s of results) {
+    const claim = await env.DB.prepare("INSERT OR IGNORE INTO crowd_sent (subscriber_id, event_name, watchers) VALUES (?, ?, ?)")
+      .bind(s.id, s.crowd_event, Number(s.crowd_n))
+      .run();
+    if (!claim.meta.changes) continue;
+    try {
+      const c = await crowdEmailContent(env, s, s.crowd_event, Number(s.crowd_n));
+      await sendEmail(env, s.email, c.subject, c.html, c.text, { fromName: "Francesco from RoxRaceAlerts", replyTo: SUPPORT_EMAIL });
+    } catch (e) {
+      console.error(`crowd email to ${s.email} failed:`, e); // in email_log; not retried
+    }
+    await pause(600);
+  }
+}
+
+/** "sent 156 (9 bought)" for one group of crowd_sent rows. */
+async function crowdGroupStats(env: Env, where: string): Promise<string> {
+  const r = await env.DB.prepare(
+    `SELECT COUNT(*) AS sent, SUM(CASE WHEN
+        EXISTS(SELECT 1 FROM ticket_priority t WHERE t.subscriber_id = cs.subscriber_id AND t.event_name = cs.event_name AND t.created_at >= cs.sent_at)
+        OR EXISTS(SELECT 1 FROM season_pass p WHERE p.subscriber_id = cs.subscriber_id AND p.created_at >= cs.sent_at)
+      THEN 1 ELSE 0 END) AS bought FROM crowd_sent cs WHERE ${where}`
+  ).first<any>();
+  return `sent ${Number(r?.sent) || 0}, bought after it ${Number(r?.bought) || 0}`;
+}
+
+async function crowdStatusText(env: Env): Promise<string> {
+  const row = await env.DB.prepare("SELECT value FROM kv_meta WHERE key = 'crowd_email'").first<any>();
+  const w = await crowdWaiting(env);
+  return `Spectator crowd email: ${row?.value === "on" ? "on" : "off"}\nBig races (${CROWD_BIG_MIN}+ watching): ${await crowdGroupStats(env, `cs.watchers >= ${CROWD_BIG_MIN}`)}, waiting ${w.big}\nSmall races (${CROWD_MIN}-${CROWD_BIG_MIN - 1} watching): ${await crowdGroupStats(env, `cs.watchers < ${CROWD_BIG_MIN}`)}, waiting ${w.small}`;
+}
+
+/** Two samples for the admin: the most-watched race and the least-watched one that still qualifies. */
+async function crowdSamples(env: Env, s: any): Promise<{ subject: string; html: string; text: string }[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT event_name, COUNT(DISTINCT subscriber_id) AS n FROM subscriptions WHERE purchased_at IS NULL AND upper(ticket_name) LIKE '%SPECTATOR%'
+     GROUP BY event_name HAVING COUNT(DISTINCT subscriber_id) >= ${CROWD_MIN} ORDER BY n DESC`
+  ).all<any>();
+  const rows = results || [];
+  if (!rows.length) return [];
+  const picks = rows.length > 1 ? [rows[0], rows[rows.length - 1]] : [rows[0]];
+  return Promise.all(picks.map((r: any) => crowdEmailContent(env, s, String(r.event_name), Number(r.n), true)));
+}
+
+/** Admin's Telegram: /crowd_test sends two samples to ADMIN_EMAIL, /crowd_start asks to send
+ * (confirm button), /crowd_stop, /crowd_status. */
+async function handleCrowdCommand(env: Env, text: string): Promise<void> {
+  const reply = (t: string, markup?: object) =>
+    fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID, text: t, ...(markup ? { reply_markup: markup } : {}) }),
+    });
+  const cmd = text.split(/[\s@]/)[0].toLowerCase();
+  if (cmd === "/crowd_test") {
+    const me = env.ADMIN_EMAIL ? await env.DB.prepare("SELECT * FROM subscribers WHERE email = ?").bind(env.ADMIN_EMAIL.toLowerCase()).first<any>() : null;
+    if (!me) return void (await reply(`${env.ADMIN_EMAIL || "ADMIN_EMAIL"} isn't a subscriber. Sign up with it first.`));
+    const samples = await crowdSamples(env, me);
+    for (const c of samples) await sendEmail(env, me.email, c.subject, c.html, c.text, { fromName: "Francesco from RoxRaceAlerts", replyTo: SUPPORT_EMAIL });
+    await reply(samples.length ? `${samples.length} test emails sent to ${me.email} (biggest and smallest race). Send /crowd_start when they look right.` : `No race has ${CROWD_MIN}+ people watching spectator tickets right now.`);
+    return;
+  }
+  if (cmd === "/crowd_start") {
+    const w = await crowdWaiting(env);
+    const n = w.big + w.small;
+    await reply(
+      `Send the spectator crowd email? ${n} free spectator watchers get it once, starting now (${w.big} on big races, ${w.small} on small ones). /crowd_stop stops it.`,
+      { inline_keyboard: [[{ text: `📨 Send to ${n} people`, callback_data: "crd:start" }]] }
+    );
+    return;
+  }
+  if (cmd === "/crowd_stop") {
+    await env.DB.prepare("INSERT OR REPLACE INTO kv_meta (key, value) VALUES ('crowd_email', 'off')").run();
+    await reply("Spectator crowd email stopped. Nothing more goes out.");
+    return;
+  }
+  if (cmd === "/crowd_status") await reply(await crowdStatusText(env));
+}
+
+async function handleCrowdButton(env: Env, cb: any): Promise<void> {
+  const answer = (t: string) =>
+    fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ callback_query_id: cb.id, text: t }),
+    });
+  if (!env.TELEGRAM_CHAT_ID || String(cb.from?.id) !== String(env.TELEGRAM_CHAT_ID) || cb.data !== "crd:start") {
+    await answer("Not allowed.");
+    return;
+  }
+  await env.DB.prepare("INSERT OR REPLACE INTO kv_meta (key, value) VALUES ('crowd_email', 'on')").run();
+  await answer("Sending.");
+  await pingAdmin(env, "📨 Spectator crowd email started. /crowd_status shows progress, /crowd_stop stops it.");
 }
 
 // ---------------------------------------------------------------------------
@@ -11010,6 +11206,7 @@ async function runFrequentChecks(env: Env): Promise<void> {
     postPendingStories(env),
     sendUpdateEmails(env),
     sendNudgeEmails(env),
+    sendCrowdEmails(env),
     runInstagramPlan(env),
     submitIndexNow(env),
     runSeoChecks(env),
@@ -11322,6 +11519,23 @@ const worker = {
           return jsonResponse({ ok: true, left: await updateEmailPending(env, value.started_at) });
         }
         return jsonResponse({ error: "action must be preview or start" }, 400);
+      }
+      if (url.pathname === "/admin/crowd-email" && req.method === "POST") {
+        // Same as the /crowd_ Telegram commands, for staging (no Telegram there). Admin only.
+        if ((req.headers.get("Authorization") || "") !== `Bearer ${env.WEBHOOK_SECRET}`) return new Response("Unauthorized", { status: 401 });
+        const action = url.searchParams.get("action");
+        if (action === "preview") {
+          const s = await env.DB.prepare("SELECT * FROM subscribers WHERE email = ?").bind((url.searchParams.get("email") || "").toLowerCase()).first<any>();
+          if (!s) return jsonResponse({ error: "no such subscriber" }, 404);
+          return jsonResponse({ waiting: await crowdWaiting(env), samples: await crowdSamples(env, s) });
+        }
+        if (action === "start") {
+          await env.DB.prepare("INSERT OR REPLACE INTO kv_meta (key, value) VALUES ('crowd_email', 'on')").run();
+          await sendCrowdEmails(env);
+          return jsonResponse({ ok: true, status: await crowdStatusText(env) });
+        }
+        if (action === "status") return jsonResponse({ status: await crowdStatusText(env) });
+        return jsonResponse({ error: "action must be preview, start or status" }, 400);
       }
       if (url.pathname === "/admin/resend-priority-receipt" && req.method === "POST") {
         // Sends the "Priority is on" email again to ONE buyer whose receipt never went out (2026-12-06:
