@@ -451,12 +451,15 @@ interface PageSeo {
   canonical?: string;
   jsonLd?: object[];
   ownH1?: boolean;
+  lang?: string; // <html lang>, "en" when not set
+  alternates?: [string, string][]; // hreflang -> URL, for pages that exist in several languages
 }
 
 function page(title: string, body: string, extraHeaders: Record<string, string> = {}, wide = false, seo: PageSeo = {}): Response {
   const seoHead = [
     seo.description ? `<meta name="description" content="${escapeHtml(seo.description)}">` : "",
     seo.canonical ? `<link rel="canonical" href="${escapeHtml(seo.canonical)}">` : "",
+    ...(seo.alternates || []).map(([l, u]) => `<link rel="alternate" hreflang="${escapeHtml(l)}" href="${escapeHtml(u)}">`),
     `<meta property="og:site_name" content="RoxRaceAlerts"><meta property="og:type" content="website"><meta property="og:title" content="${escapeHtml(title)}">`,
     seo.description ? `<meta property="og:description" content="${escapeHtml(seo.description)}">` : "",
     seo.canonical ? `<meta property="og:url" content="${escapeHtml(seo.canonical)}">` : "",
@@ -466,7 +469,7 @@ function page(title: string, body: string, extraHeaders: Record<string, string> 
     .join("\n");
   return new Response(
     `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="${seo.lang || "en"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <meta name="msvalidate.01" content="33EA18F5CE22999A832E28883C0B455A">
 <title>${escapeHtml(title)}</title>
@@ -8500,7 +8503,8 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
 
   if (slug === "hyrox-spectator-tickets") {
     // 2026-11-02: spectator tickets were sold out at several races and families were paying for
-    // alerts on them - nobody else writes for the people who come to watch.
+    // alerts on them - nobody else writes for the people who come to watch. Italian and French versions:
+    // handleLocalSpectatorGuide (linked both ways with hreflang).
     const title = GUIDE_TITLES[slug];
     // Every paid spectator ticket of upcoming races. A ticket the shop has switched off reads as sold out
     // in community_tickets (Verona, Milan: never released); the shop's spectator snapshot knows the
@@ -8552,7 +8556,8 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
       ["Can spectators take photos and videos at HYROX?", "Yes. The official HYROX FAQ welcomes photos and videos from the spectator area with a phone or personal camera. Professional gear and commercial filming need accreditation."],
       ["Can I watch without a spectator ticket?", "Usually not inside the venue. Some events have a free spectator zone or a fan area outside; the finish line and the stations are normally only for ticket holders."],
     ];
-    const body = `<div class="hero"><h1>${escapeHtml(title)}</h1><p class="hero-sub">Yes, at the big races they sell out, and Sunday is the day most people want. For partners, parents and friends who come to cheer: how spectator tickets work and how to get one when they're gone.</p></div>
+    const body = `<div class="hero"><h1>${escapeHtml(title)}</h1><p class="hero-sub">Yes, at the big races they sell out, and Sunday is the day most people want. For partners, parents and friends who come to cheer: how spectator tickets work and how to get one when they're gone.</p>
+      <p class="hint"><a href="${LOCAL_SPECTATOR_PATHS.it}" hreflang="it">Italiano</a> &middot; <a href="${LOCAL_SPECTATOR_PATHS.fr}" hreflang="fr">Français</a></p></div>
     <div class="card">
       <h2>Who needs a spectator ticket</h2>
       <p>Everyone who comes to watch and is not racing - some call them supporter or visitor tickets. HYROX races happen indoors in arenas and exhibition halls with limited space, so most events sell a <b>spectator ticket per race day</b> (Friday, Saturday, Sunday...). Athletes don't need one for the day they race; a supporter does.</p>
@@ -8593,7 +8598,7 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
         .join("")}
     </div>
     ${ARTICLE_CTA}${otherGuides(slug)}`;
-    return page(`${title} | RoxRaceAlerts`, `${nav}${body}`, {}, false, articleSeo(env, `/guides/${slug}`, title, description, faq));
+    return page(`${title} | RoxRaceAlerts`, `${nav}${body}`, {}, false, { ...articleSeo(env, `/guides/${slug}`, title, description, faq), alternates: spectatorGuideAlternates(env) });
   }
 
   const r = page("Guide not found", `<div class="card"><p>No such guide. <a href="/guides/sold-out-hyrox-tickets">How to get sold-out HYROX tickets</a></p></div>`);
@@ -8611,6 +8616,124 @@ const GUIDE_TITLES: Record<(typeof GUIDE_SLUGS)[number], string> = {
   // ("Yes") and promises the way in. Kept: "HYROX spectator tickets", "sell out", "sold out".
   "hyrox-spectator-tickets": "Do HYROX spectator tickets sell out? Yes: how to get one when they're sold out",
 };
+
+// ---------------------------------------------------------------------------
+// Spectator guide in Italian and French (2026-12-08 test). Italians and French search in their own
+// language ("hyrox biglietti spettatori" ~90/month, "hyrox spectateur" ~140/month, almost no
+// competition), Germans search in English, so no German page. Same facts as the English guide;
+// the rest of the site and the alert emails stay English (the page says so).
+// ---------------------------------------------------------------------------
+type LocalLang = "it" | "fr";
+const LOCAL_SPECTATOR_PATHS: Record<LocalLang, string> = { it: "/it/biglietti-spettatori-hyrox", fr: "/fr/billets-spectateur-hyrox" };
+const LOCAL_CITY_NAMES: Record<string, string> = { rome: "Roma", milan: "Milano", turin: "Torino" };
+
+function spectatorGuideAlternates(env: Env): [string, string][] {
+  const en = `${env.SITE_URL}/guides/hyrox-spectator-tickets`;
+  return [["en", en], ["it", `${env.SITE_URL}${LOCAL_SPECTATOR_PATHS.it}`], ["fr", `${env.SITE_URL}${LOCAL_SPECTATOR_PATHS.fr}`], ["x-default", en]];
+}
+
+async function handleLocalSpectatorGuide(req: Request, env: Env, lang: LocalLang): Promise<Response> {
+  const subscriber = await getSessionSubscriber(req, env);
+  const counts = subscriber ? await getWatchCounts(subscriber.id, env) : { tickets: 0, races: 0 };
+  const nav = navBar("/", subscriber, counts.tickets + counts.races, !subscriber, env);
+  const races = (await listDirectoryEvents(env)).filter((e) => e.on_sale && !/youngstars/i.test(e.title));
+  const home = lang === "it" ? "italy" : "france";
+  const local = races.filter((e) => countryOfCity(citySlug(e.title)) === home);
+  const price = money(spectatorCents(env) || PRIORITY_PRICE_CENTS);
+  const cityName = (e: DirectoryEvent) => {
+    const c = shortRaceName(e.title).city;
+    return lang === "it" ? LOCAL_CITY_NAMES[citySlug(e.title)] || c : c;
+  };
+  const t =
+    lang === "it"
+      ? {
+          title: "Biglietti spettatori HYROX: si esauriscono? Sì, ecco come averne uno",
+          description: "I biglietti spettatori HYROX si esauriscono? Sì, nelle gare più grandi. Chi ne ha bisogno, quanto costano, bambini, acquisto all'ingresso e come ricevere un avviso quando tornano disponibili.",
+          sub: "Sì, nelle gare più grandi finiscono, e la domenica è il giorno più richiesto. Per partner, genitori e amici che vengono a fare il tifo: come funzionano i biglietti spettatori HYROX e come averne uno quando sono esauriti.",
+          who: "Chi ha bisogno di un biglietto spettatore",
+          whoText: "Chiunque venga a guardare senza gareggiare. Le gare HYROX si svolgono al chiuso, in palazzetti e fiere con posti limitati, quindi quasi tutti gli eventi vendono un <b>biglietto spettatore per ogni giorno di gara</b> (venerdì, sabato, domenica...). L'atleta non ne ha bisogno per il giorno in cui gareggia; chi lo accompagna sì.",
+          why: "Perché si esauriscono",
+          whyText: "Ogni atleta porta in media una o due persone. La domenica è il giorno che vogliono quasi tutti: 6 avvisi spettatore su 10 su RoxRaceAlerts sono per una domenica. Come tutti gli altri biglietti, i biglietti spettatori <b>tornano disponibili</b> quando qualcuno cambia programma, di solito senza alcun annuncio.",
+          how: "Come averne uno quando sono esauriti",
+          steps: [
+            "<b>Segui il giorno esatto.</b> I biglietti spettatori sono per giorno: segui il giorno in cui gareggia il tuo atleta, non solo la gara.",
+            `<b>Attiva un avviso gratuito.</b> RoxRaceAlerts controlla lo shop ufficiale giorno e notte e ti avvisa appena un biglietto spettatore per quel giorno torna disponibile. Email e Telegram sono gratis; Priority (${price}, una tantum) ti avvisa per primo, anche su WhatsApp.`,
+            "<b>Compra subito, solo sullo shop ufficiale.</b> Un biglietto tornato disponibile può sparire in meno di un'ora. Non pagare mai sconosciuti nei gruppi Facebook o WhatsApp.",
+          ],
+          english: "Il sito e le email di avviso sono in inglese: basta scegliere la gara e il giorno, ci vuole un minuto.",
+          button: "Attiva un avviso gratuito",
+          localRaces: "Gare in Italia",
+          allRaces: "Biglietti spettatori per gara",
+          allHint: "Gare con biglietti in vendita adesso. Ogni pagina mostra se i biglietti spettatori sono disponibili e permette di attivare un avviso.",
+          linkText: (c: string) => `HYROX ${c} biglietti spettatori`,
+          source: "Dalle FAQ ufficiali HYROX per Stati Uniti, Regno Unito, Germania, Canada, Australia, Singapore e Hong Kong, lette il 7 dicembre 2026. Le regole possono cambiare da gara a gara: controlla la pagina dell'evento su hyrox.com.",
+          faqTitle: "Domande",
+          faq: [
+            ["I biglietti spettatori HYROX si esauriscono?", "Sì, nelle gare più grandi. Gli spazi sono limitati e la domenica va via per prima. Come i biglietti atleta, tornano disponibili quando qualcuno cambia programma, quindi conviene attivare un avviso gratuito sul giorno che ti serve."],
+            ["Serve un biglietto per guardare una gara HYROX?", "Quasi sempre sì: per entrare serve un biglietto spettatore, di solito venduto per singolo giorno nello stesso shop ufficiale dei biglietti atleta. Alcuni eventi più piccoli fanno entrare gratis; la pagina dell'evento su hyrox.com lo indica."],
+            ["Quanto costa un biglietto spettatore HYROX?", "Di solito tra circa 10 e 25 euro al giorno, a seconda della città, e spesso gratis per i bambini piccoli. Il prezzo è fissato per ogni evento ed è indicato nello shop ufficiale."],
+            ["I bambini entrano gratis?", "Di solito sì. Le FAQ ufficiali HYROX per Stati Uniti, Regno Unito, Germania e Paesi Bassi dicono che i bambini sotto i 12 anni entrano gratis con un adulto. Controlla la pagina dell'evento, perché può cambiare da gara a gara."],
+            ["Si possono comprare i biglietti spettatori all'ingresso?", "Dipende dal paese. Nel Regno Unito e in Germania, Austria e Svizzera le FAQ ufficiali dicono che non si vendono sul posto. Per le gare in Italia controlla la pagina dell'evento. In ogni caso, un giorno esaurito resta esaurito anche all'ingresso: conviene comprare online in anticipo."],
+            ["HYROX mette in vendita altri biglietti spettatori?", "A volte. Ogni tanto vengono aggiunti biglietti vicino alla gara, e quelli restituiti ricompaiono nello shop ufficiale. Nessuno dei due viene annunciato prima: per questo un avviso sul giorno esatto aiuta."],
+            ["Gli atleti hanno biglietti spettatore gratis?", "No. Il braccialetto dell'atleta vale solo per il giorno in cui gareggi. Amici e familiari hanno bisogno del loro biglietto spettatore, e se vuoi guardare un altro giorno serve anche a te."],
+            ["Posso avere un rimborso o cambiare il nome sul biglietto spettatore?", "Meglio pensare di no. Rimborsi e cambi nome in HYROX passano dal Flex Add-On, che secondo le FAQ ufficiali non è disponibile per i biglietti spettatori."],
+            ["Posso portare una borsa?", "Sì, ma non c'è dove lasciarla: il deposito borse è solo per gli atleti. Porta solo quello che puoi tenere con te tutto il giorno."],
+          ] as [string, string][],
+        }
+      : {
+          title: "Billets spectateur HYROX : complets ? Oui, voici comment en obtenir un",
+          description: "Les billets spectateur HYROX sont-ils complets ? Oui, sur les grandes courses. Qui en a besoin, prix, enfants, achat sur place et comment être alerté quand des billets reviennent.",
+          sub: "Oui, sur les grandes courses ils partent vite, et le dimanche est le jour le plus demandé. Pour les proches, parents et amis qui viennent encourager : comment fonctionnent les billets spectateur HYROX et comment en obtenir un quand c'est complet.",
+          who: "Qui a besoin d'un billet spectateur",
+          whoText: "Toute personne qui vient regarder sans courir. Les courses HYROX ont lieu en salle, dans des arénas et des parcs des expositions à capacité limitée, donc la plupart des événements vendent un <b>billet spectateur par jour de course</b> (vendredi, samedi, dimanche...). L'athlète n'en a pas besoin le jour où il court ; ses supporters, si.",
+          why: "Pourquoi c'est complet",
+          whyText: "Chaque athlète vient en moyenne avec une ou deux personnes. Le dimanche est le jour que presque tout le monde veut : 6 alertes spectateur sur 10 sur RoxRaceAlerts concernent un dimanche. Comme tous les billets, les billets spectateur <b>reviennent</b> quand des personnes changent leurs plans, en général sans annonce.",
+          how: "Comment en obtenir un quand c'est complet",
+          steps: [
+            "<b>Suivez le bon jour.</b> Les billets spectateur sont vendus par jour : suivez le jour où court votre athlète, pas seulement la course.",
+            `<b>Activez une alerte gratuite.</b> RoxRaceAlerts surveille la billetterie officielle jour et nuit et vous prévient dès qu'un billet spectateur pour ce jour est de nouveau disponible. E-mail et Telegram sont gratuits ; Priority (${price}, paiement unique) vous prévient en premier, aussi sur WhatsApp.`,
+            "<b>Achetez vite, uniquement sur la billetterie officielle.</b> Un billet remis en vente peut partir en moins d'une heure. Ne payez jamais des inconnus dans des groupes Facebook ou WhatsApp.",
+          ],
+          english: "Le site et les e-mails d'alerte sont en anglais : il suffit de choisir la course et le jour, cela prend une minute.",
+          button: "Activer une alerte gratuite",
+          localRaces: "Courses en France",
+          allRaces: "Billets spectateur par course",
+          allHint: "Courses avec des billets en vente maintenant. Chaque page indique si des billets spectateur sont disponibles et permet d'activer une alerte.",
+          linkText: (c: string) => `HYROX ${c} billets spectateur`,
+          source: "D'après les FAQ officielles HYROX pour les États-Unis, le Royaume-Uni, l'Allemagne, le Canada, l'Australie, Singapour et Hong Kong, lues le 7 décembre 2026. Les règles peuvent varier selon la course : vérifiez la page de l'événement sur hyrox.com.",
+          faqTitle: "Questions",
+          faq: [
+            ["Les billets spectateur HYROX sont-ils complets ?", "Oui, sur les plus grandes courses. Les places sont limitées et le dimanche part en premier. Comme les billets athlète, ils reviennent quand des personnes changent leurs plans : une alerte gratuite sur le jour qu'il vous faut vaut le coup."],
+            ["Faut-il un billet pour regarder une course HYROX ?", "Presque toujours : pour entrer, il faut un billet spectateur, en général vendu par jour sur la même billetterie officielle que les billets athlète. Quelques petits événements laissent entrer gratuitement ; la page de l'événement sur hyrox.com l'indique."],
+            ["Combien coûte un billet spectateur HYROX ?", "En général entre 10 et 25 euros environ par jour selon la ville, et souvent gratuit pour les jeunes enfants. Le prix est fixé pour chaque événement et affiché sur la billetterie officielle."],
+            ["Les enfants entrent-ils gratuitement ?", "En général oui. Les FAQ officielles HYROX pour les États-Unis, le Royaume-Uni, l'Allemagne et les Pays-Bas indiquent que les moins de 12 ans entrent gratuitement avec un adulte. Vérifiez la page de l'événement, cela peut varier."],
+            ["Peut-on acheter un billet spectateur sur place ?", "Cela dépend du pays. Au Royaume-Uni et en Allemagne, Autriche et Suisse, les FAQ officielles indiquent qu'ils ne sont pas vendus sur place. Pour les courses en France, vérifiez la page de l'événement. Dans tous les cas, un jour complet reste complet à l'entrée : mieux vaut acheter en ligne à l'avance."],
+            ["HYROX remet-il des billets spectateur en vente ?", "Parfois. Des billets sont de temps en temps ajoutés à l'approche de la course, et ceux qui sont rendus réapparaissent sur la billetterie officielle. Rien n'est annoncé à l'avance : c'est pour cela qu'une alerte sur le jour exact aide."],
+            ["Les athlètes ont-ils des billets spectateur gratuits ?", "Non. Le bracelet athlète ne vaut que pour le jour où vous courez. Amis et famille ont besoin de leur propre billet spectateur, et vous aussi si vous voulez regarder un autre jour."],
+            ["Peut-on se faire rembourser ou changer le nom sur un billet spectateur ?", "Partez du principe que non. Remboursements et changements de nom passent par le Flex Add-On, qui selon les FAQ officielles n'est pas proposé pour les billets spectateur."],
+            ["Peut-on venir avec un sac ?", "Oui, mais il n'y a pas de consigne : le dépôt de sacs est réservé aux athlètes. N'emportez que ce que vous pouvez garder avec vous toute la journée."],
+          ] as [string, string][],
+        };
+  const links = (list: DirectoryEvent[]) => list.map((e) => `<a href="/hyrox/${e.slug}/spectator-tickets">${escapeHtml(t.linkText(cityName(e)))}</a>`).join("");
+  const others = races.filter((e) => !local.includes(e));
+  const body = `<div class="hero"><h1>${escapeHtml(t.title)}</h1><p class="hero-sub">${escapeHtml(t.sub)}</p>
+      <p class="hint"><a href="/guides/hyrox-spectator-tickets" hreflang="en">English</a> &middot; ${lang === "it" ? `<a href="${LOCAL_SPECTATOR_PATHS.fr}" hreflang="fr">Français</a>` : `<a href="${LOCAL_SPECTATOR_PATHS.it}" hreflang="it">Italiano</a>`}</p></div>
+    <div class="card">
+      <h2>${t.who}</h2><p>${t.whoText}</p>
+      <h2>${t.why}</h2><p>${t.whyText}</p>
+      <h2>${t.how}</h2><ol>${t.steps.map((s) => `<li>${s}</li>`).join("")}</ol>
+      <p class="hint">${escapeHtml(t.english)}</p>
+      <p><a href="/"><button type="button">${escapeHtml(t.button)}</button></a></p>
+      <p class="hint">${escapeHtml(t.source)}</p>
+    </div>
+    ${local.length ? `<div class="card race-links"><h2>${t.localRaces}</h2>${links(local)}</div>` : ""}
+    <div class="card faq"><h2>${t.faqTitle}</h2>${t.faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
+    ${others.length ? `<div class="card race-links"><h2>${t.allRaces}</h2><p class="hint">${escapeHtml(t.allHint)}</p>${links(others)}</div>` : ""}`;
+  const path = LOCAL_SPECTATOR_PATHS[lang];
+  const seo = articleSeo(env, path, t.title, t.description, t.faq);
+  (seo.jsonLd?.[0] as any).inLanguage = lang;
+  return page(`${t.title} | RoxRaceAlerts`, `${nav}${body}`, {}, false, { ...seo, lang, alternates: spectatorGuideAlternates(env) });
+}
 
 // ---------------------------------------------------------------------------
 // Supporters: a gym puts our live ticket widget on its website (a plain link to the race page,
@@ -8798,6 +8921,7 @@ async function handleSitemap(env: Env): Promise<Response> {
     ...past.map((r) => ({ loc: `${env.SITE_URL}/hyrox/${r.slug}`, changefreq: "weekly", priority: "0.6" })),
     ...[...racesByCountry(races, past).keys()].map((c) => ({ loc: `${env.SITE_URL}/hyrox/${c}`, changefreq: "daily", priority: "0.7" })),
     ...GUIDE_SLUGS.map((s) => ({ loc: `${env.SITE_URL}/guides/${s}`, changefreq: "weekly", priority: "0.7" })),
+    ...Object.values(LOCAL_SPECTATOR_PATHS).map((p) => ({ loc: `${env.SITE_URL}${p}`, changefreq: "weekly", priority: "0.7" })),
     { loc: `${env.SITE_URL}/hyrox-schedule`, changefreq: "daily", priority: "0.8" },
     { loc: `${env.SITE_URL}/tickets-back`, changefreq: "daily", priority: "0.7" },
     { loc: `${env.SITE_URL}/about`, changefreq: "monthly", priority: "0.5" },
@@ -8822,7 +8946,7 @@ const INDEXNOW_KEY = "8f3c1e7a52b94d06a1c4e9f7b2d8356c";
 async function publicUrls(env: Env): Promise<string[]> {
   const races = await listDirectoryEvents(env);
   const past = await listPastRaces(env, races);
-  return [`${env.SITE_URL}/`, ...[...races, ...past].map((r) => `${env.SITE_URL}/hyrox/${r.slug}`), ...races.filter(hasSpectatorPage).map((r) => `${env.SITE_URL}/hyrox/${r.slug}/spectator-tickets`),...[...racesByCountry(races, past).keys()].map((c) => `${env.SITE_URL}/hyrox/${c}`), ...GUIDE_SLUGS.map((s) => `${env.SITE_URL}/guides/${s}`), `${env.SITE_URL}/hyrox-schedule`, `${env.SITE_URL}/tickets-back`, `${env.SITE_URL}/about`, `${env.SITE_URL}/supporters`, `${env.SITE_URL}/partners`];
+  return [`${env.SITE_URL}/`, ...[...races, ...past].map((r) => `${env.SITE_URL}/hyrox/${r.slug}`), ...races.filter(hasSpectatorPage).map((r) => `${env.SITE_URL}/hyrox/${r.slug}/spectator-tickets`),...[...racesByCountry(races, past).keys()].map((c) => `${env.SITE_URL}/hyrox/${c}`), ...GUIDE_SLUGS.map((s) => `${env.SITE_URL}/guides/${s}`), ...Object.values(LOCAL_SPECTATOR_PATHS).map((p) => `${env.SITE_URL}${p}`), `${env.SITE_URL}/hyrox-schedule`, `${env.SITE_URL}/tickets-back`, `${env.SITE_URL}/about`, `${env.SITE_URL}/supporters`, `${env.SITE_URL}/partners`];
 }
 
 /** Submits all public URLs to IndexNow. Production only (the key file must be served on the same
@@ -10830,6 +10954,8 @@ const worker = {
       if (widgetData && req.method === "GET") return await handleWidgetData(req, env, widgetData[1]);
       const guide = url.pathname.match(/^\/guides\/([a-z0-9-]{1,60})\/?$/);
       if (guide && req.method === "GET") return await handleGuidePage(req, env, guide[1]);
+      const localLang = (Object.keys(LOCAL_SPECTATOR_PATHS) as LocalLang[]).find((l) => url.pathname.replace(/\/$/, "") === LOCAL_SPECTATOR_PATHS[l]);
+      if (localLang && req.method === "GET") return await handleLocalSpectatorGuide(req, env, localLang);
       if (url.pathname === "/tickets-back" && req.method === "GET") return await handleTicketsBackPage(req, env);
       if ((url.pathname === "/guides" || url.pathname === "/guides/") && req.method === "GET") return Response.redirect(`${env.SITE_URL}/guides/${GUIDE_SLUGS[0]}`, 301);
       const outMatch = url.pathname.match(/^\/out\/(\d{1,9})$/);
