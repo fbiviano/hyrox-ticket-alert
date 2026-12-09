@@ -511,6 +511,7 @@ CREATE TABLE IF NOT EXISTS email_events (
 -- Traffic source (2026-10-26): ?src=ig on a link (e.g. the Instagram bio) is remembered for
 -- 30 days and stored on sign-up, so the Sunday Instagram report can count sign-ups from it.
 -- ALTER TABLE subscribers ADD COLUMN source TEXT;
+-- First page opened (2026-12-08): ALTER TABLE subscribers ADD COLUMN landing_page TEXT;
 
 -- Supporters (2026-10-27): gyms that show our ticket widget get a free tile. sponsors.kind =
 -- 'supporter' (never counted against paid spots); race_slug = the race page the tile sits on.

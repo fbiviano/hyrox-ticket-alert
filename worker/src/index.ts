@@ -3626,15 +3626,16 @@ async function getOrCreateSubscriber(req: Request, env: Env, form: FormData): Pr
       const refCode = parseCookies(req)[REF_COOKIE] || "";
       const referrer = REF_CODE_RE.test(refCode) ? await env.DB.prepare("SELECT id FROM subscribers WHERE ref_code = ?").bind(refCode).first<any>() : null;
       const src = parseCookies(req)[SRC_COOKIE] || "";
+      const land = decodeURIComponent(parseCookies(req)[LAND_COOKIE] || "");
       try {
         await env.DB.prepare(
-          "INSERT INTO subscribers (email, verified, verify_token, unsubscribe_token, referred_by, source) VALUES (?, 1, ?, ?, ?, ?)"
+          "INSERT INTO subscribers (email, verified, verify_token, unsubscribe_token, referred_by, source, landing_page) VALUES (?, 1, ?, ?, ?, ?, ?)"
         )
-          .bind(email, verifyToken, unsubToken, referrer?.id ?? null, /^[a-z0-9_-]{1,20}$/.test(src) ? src : null)
+          .bind(email, verifyToken, unsubToken, referrer?.id ?? null, /^[a-z0-9_-]{1,20}$/.test(src) ? src : null, LAND_RE.test(land) ? land : null)
           .run();
       } catch (e) {
-        // A sign-up must never fail over tracking (e.g. code deployed before the "source" column exists).
-        if (!/no such column: source/.test(String(e))) throw e;
+        // A sign-up must never fail over tracking (e.g. code deployed before the "source"/"landing_page" columns exist).
+        if (!/no such column: (source|landing_page)/.test(String(e))) throw e;
         await env.DB.prepare("INSERT INTO subscribers (email, verified, verify_token, unsubscribe_token, referred_by) VALUES (?, 1, ?, ?, ?)")
           .bind(email, verifyToken, unsubToken, referrer?.id ?? null)
           .run();
@@ -3887,6 +3888,8 @@ function redirectHome(env: Env, unsubscribeToken: string): Response {
 // ---------------------------------------------------------------------------
 const REF_COOKIE = "rra_ref";
 const SRC_COOKIE = "rra_src"; // traffic source from ?src=..., stored as subscribers.source
+const LAND_COOKIE = "rra_land"; // first page a visitor opened (path only), stored as subscribers.landing_page
+const LAND_RE = /^\/[a-z0-9\/_-]{0,79}$/;
 const REF_CODE_RE = /^[A-HJ-NP-Z2-9]{6}$/;
 const REFERRAL_SEASON_AT = 5;
 const REFERRAL_LIFETIME_AT = 10;
@@ -9693,7 +9696,7 @@ async function handleAnalyticsAdminPage(req: Request, env: Env): Promise<Respons
   const buyers = await db
     .prepare(
       `SELECT p.kind, p.what, p.amount_cents, p.currency, p.wants_whatsapp, p.created_at,
-              s.created_at AS joined, s.source, s.referred_by IS NOT NULL AS referred,
+              s.created_at AS joined, s.source, s.landing_page, s.referred_by IS NOT NULL AS referred,
               (SELECT COUNT(*) FROM subscriptions w WHERE w.subscriber_id = p.subscriber_id) AS ticket_watches,
               (SELECT group_concat(t, ', ') FROM (SELECT DISTINCT trim(replace(replace(w.ticket_name, 'HYROX ', ''), ' | ', ' |')) AS t FROM subscriptions w
                  WHERE w.subscriber_id = p.subscriber_id AND (p.kind <> 'Ticket' OR w.event_name = p.what) LIMIT 4)) AS tickets,
@@ -9720,7 +9723,7 @@ async function handleAnalyticsAdminPage(req: Request, env: Env): Promise<Respons
           <td>${escapeHtml(b.kind)}: ${escapeHtml(b.what)}${b.buys > 1 ? ` <small>(${b.buys} buys)</small>` : ""}${b.tickets ? `<br><small>${escapeHtml(b.tickets)}</small>` : ""}</td>
           <td>${money(b.amount_cents)} ${escapeHtml(String(b.currency).toUpperCase())}</td>
           <td>${(() => { const d = daysBetween(b.joined, b.created_at); return d === 0 ? "same day" : `${d} days before`; })()}</td>
-          <td>${escapeHtml(b.source || (b.referred ? "friend's link" : "-"))}</td>
+          <td>${escapeHtml(b.source || (b.referred ? "friend's link" : "-"))}${b.landing_page ? `<br><small>${escapeHtml(b.landing_page)}</small>` : ""}</td>
           <td>${b.ticket_watches} ticket(s), ${b.race_watches} race(s)</td>
           <td>${b.wants_whatsapp ? "yes" : "-"}</td></tr>`
           )
@@ -10770,11 +10773,17 @@ function withSourceCookie(req: Request, resp: Response, ownHost: string): Respon
   if (req.method !== "GET" || resp.status !== 200 || !(resp.headers.get("content-type") || "").includes("text/html")) return resp;
   const url = new URL(req.url);
   const tagged = (url.searchParams.get("src") || url.searchParams.get("utm_source") || "").toLowerCase();
-  const hasOne = !!parseCookies(req)[SRC_COOKIE];
+  const cookies = parseCookies(req);
+  const hasOne = !!cookies[SRC_COOKIE];
   const src = /^[a-z0-9_-]{1,20}$/.test(tagged) ? tagged : hasOne ? "" : sourceFromReferrer(req.headers.get("referer") || "", ownHost);
-  if (!src) return resp;
+  // First page opened (path only, no query): kept for 30 days, never overwritten, so "unknown" sign-ups
+  // at least show which page a shared link pointed to.
+  const path = url.pathname.toLowerCase().replace(/\/+$/, "") || "/";
+  const land = !cookies[LAND_COOKIE] && LAND_RE.test(path) ? path : "";
+  if (!src && !land) return resp;
   const out = new Response(resp.body, resp);
-  out.headers.append("Set-Cookie", `${SRC_COOKIE}=${src}; Max-Age=2592000; Path=/; Secure; SameSite=Lax`);
+  if (src) out.headers.append("Set-Cookie", `${SRC_COOKIE}=${src}; Max-Age=2592000; Path=/; Secure; SameSite=Lax`);
+  if (land) out.headers.append("Set-Cookie", `${LAND_COOKIE}=${encodeURIComponent(land)}; Max-Age=2592000; Path=/; Secure; SameSite=Lax`);
   return out;
 }
 
