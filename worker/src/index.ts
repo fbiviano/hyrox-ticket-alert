@@ -7436,6 +7436,11 @@ function countryLinksHtml(byCountry: Map<string, CountryRaces>, except = "", sch
     </div>`;
 }
 
+/** Italian name of an Italian race city ("Milan" -> "Milano"), for the lang="it" lines; escaped. */
+function italianCity(ev: DirectoryEvent, city: string): string {
+  return ({ rome: "Roma", milan: "Milano", turin: "Torino" } as Record<string, string>)[citySlug(ev.title)] ?? city;
+}
+
 /** "All HYROX races in Canada" link for a race page, when its country has a page. */
 function countryLineHtml(ev: DirectoryEvent, byCountry: Map<string, CountryRaces>): string {
   const c = countryOfCity(citySlug(ev.title));
@@ -7451,7 +7456,11 @@ function countryLineHtml(ev: DirectoryEvent, byCountry: Map<string, CountryRaces
           ? // 2026-12-08: Incheon was the most-watched race of the week (Korean athletes). Korean
             // words: 하이록스 (HYROX), 티켓, 관람권 (spectator ticket), 매진 (sold out). Text only.
             `<p class="hint" lang="ko">하이록스(HYROX) ${({ incheon: "인천", seoul: "서울" } as Record<string, string>)[citySlug(ev.title)] ?? city} 티켓: 대회 날짜, 장소, 티켓 현황(매진 여부, 관람권 포함)을 이 페이지에서 확인하세요. 무료 알림을 신청하면 티켓 판매가 시작되거나 매진된 티켓이 다시 나올 때 바로 이메일로 알려드립니다.</p>`
-          : "";
+          : c === "italy"
+            ? // 2026-12-10: Italians search in Italian ("hyrox verona biglietti", "hyrox verona
+              // spettatori", OpenSEO Italy) and never "spectator tickets". Text only, titles untouched.
+              `<p class="hint" lang="it">HYROX ${italianCity(ev, city)} biglietti: data, luogo e stato dei biglietti (anche i biglietti spettatori, esauriti o disponibili) sono su questa pagina. Con un avviso gratuito ricevi subito un'email quando apre la vendita o quando tornano disponibili dei biglietti esauriti. <a href="${LOCAL_SPECTATOR_PATHS.it}">Guida in italiano ai biglietti spettatori HYROX</a></p>`
+            : "";
   return c && byCountry.has(c) ? `${local}<p><a href="/hyrox/${c}">All HYROX races in ${escapeHtml(inCountry(COUNTRIES[c]))}</a></p>` : local;
 }
 
@@ -8317,6 +8326,11 @@ async function handleSpectatorPage(req: Request, env: Env, slug: string): Promis
         ev.on_sale ? "Watch that day here" : "Set the alert above"
       } and we tell you the moment one is available again. Buying always happens on ${official}.</p>
       <p><a href="/hyrox/${ev.slug}">HYROX ${escapeHtml(city)} ${year}: athlete tickets, dates and venue</a> &middot; <a href="/guides/hyrox-spectator-tickets">How HYROX spectator tickets work</a></p>
+      ${
+        countryOfCity(citySlug(ev.title)) === "italy"
+          ? `<p class="hint" lang="it">Biglietti spettatori HYROX ${italianCity(ev, escapeHtml(city))}: su questa pagina vedi se i biglietti spettatori sono esauriti o disponibili. Se il giorno che ti serve è esaurito, attiva l'avviso gratuito: ti scriviamo appena un biglietto torna disponibile. <a href="${LOCAL_SPECTATOR_PATHS.it}">Guida in italiano ai biglietti spettatori HYROX</a></p>`
+          : ""
+      }
     </div>
     ${quotesHtml}
     <div class="card faq"><h2>HYROX ${escapeHtml(city)} spectator tickets: questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
