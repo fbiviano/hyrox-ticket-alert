@@ -1647,6 +1647,7 @@ async function handleSignupPage(req: Request, env: Env, previewPartners = false)
   const { card: sponsorsCard, rails: sponsorRails } = await renderSponsors(req, env, previewPartners);
   const events = await listDirectoryEvents(env);
   const seo = homeSeo(env);
+  const gotLine = await gotTicketLineHtml(env);
   const faq = homeFaqHtml(); // no "What athletes say" box here: the homepage stays minimal (his call, 2026-12-09)
   const supportersCard = await renderSupportersCard(env);
 
@@ -1721,6 +1722,7 @@ async function handleSignupPage(req: Request, env: Env, previewPartners = false)
           ${hero}
           <div class="card">
             <h2>Monitor race tickets</h2>
+            ${gotLine}
             <p class="hint">${SPECTATOR_LINE}</p>
             <form method="POST" action="/subscribe" id="signupForm">
               ${searchBox}
@@ -1765,6 +1767,7 @@ async function handleSignupPage(req: Request, env: Env, previewPartners = false)
         ${hero}
         <div class="card">
           <h2>Monitor race tickets</h2>
+            ${gotLine}
           <p class="hint">Paste the HYROX event page you care about, pick your ticket(s), enter your email, confirm it, done. ${SPECTATOR_LINE}</p>
           <form method="POST" action="/subscribe" id="signupForm">
             ${searchBox}
@@ -8147,7 +8150,7 @@ async function raceAlertCta(env: Env, subscriber: Awaited<ReturnType<typeof getS
         ${saleButtons}
         <p class="consent">${hasPriority ? "&#9889; You have Priority for this race: you're alerted first, also on WhatsApp. " : ""}One email the moment the sale opens. Unsubscribe any time. Coming to watch? Spectator tickets sell out too - once the sale opens you can watch those as well.</p>
       </form>`;
-  return { cta, pickUrl, official };
+  return { cta: (await gotTicketLineHtml(env)) + cta, pickUrl, official };
 }
 
 /** /hyrox/<city>/spectator-tickets: one page per upcoming race for the people who come to watch.
@@ -9770,6 +9773,18 @@ async function athleteQuotesHtml(env: Env): Promise<string> {
     ${results.map((r: any) => `<blockquote>&ldquo;${escapeHtml(truncate(String(r.message).replace(/\s+/g, " ").trim(), 220))}&rdquo;<small>RoxRaceAlerts user, ${escapeHtml(month(r.created_at))}</small></blockquote>`).join("")}
     <p class="hint"><a href="${TRUSTPILOT_PROFILE_URL}" target="_blank" rel="noopener">Reviews on Trustpilot</a> &middot; <a href="${TRUSTPILOT_REVIEW_URL}" target="_blank" rel="noopener">Write a review</a></p>
   </div>`;
+}
+
+/** One quiet line at the top of the sign-up box (2026-12-12): "100+ people already got their ticket
+ * with this alert". 100 is the owner's estimate (his call): only some people press "Yes, I got it"
+ * (34 had on that day, after 2,300+ "Ticket available" emails). Once more than 100 have pressed it,
+ * the line shows that count instead, rounded down to the ten. */
+async function gotTicketLineHtml(env: Env): Promise<string> {
+  const row = await env.DB.prepare("SELECT COUNT(DISTINCT subscriber_id) AS n FROM subscriptions WHERE purchased_at IS NOT NULL")
+    .first<any>()
+    .catch(() => null);
+  const n = Math.max(100, Math.floor((Number(row?.n) || 0) / 10) * 10);
+  return `<p class="hint" style="margin:0 0 12px"><span style="color:#1e7e34">&#10003;</span> <b>${n}+ people</b> already got their ticket with this alert</p>`;
 }
 
 /** Read-only log of feedback submitted via /feedback, plus a delete
