@@ -2867,7 +2867,7 @@ async function handleTelegramWebhook(req: Request, env: Env): Promise<Response> 
 // Priority alerts: paid "be the first to know" - one race, or the whole season
 //
 // Alerts stay free for everyone. A subscriber can pay once (Stripe Checkout) for
-// Priority on one race ($3) or a Season Priority pass ($5.50, every race they watch
+// Priority on one race or a Season Priority pass (every race they watch
 // until SEASON_VALID_UNTIL). Both are offered side by side so we can see which one
 // people pick (admin analytics counts them).
 //
@@ -2883,8 +2883,13 @@ async function handleTelegramWebhook(req: Request, env: Env): Promise<Response> 
 // coming back from Checkout), so a pass can't be faked by visiting a URL.
 // Until PRIORITY_OPEN_TO_ALL=1 the offers are shown to the admin account only.
 // ---------------------------------------------------------------------------
+// ALL PRICES LIVE HERE. Change a number, deploy, and every page, button, email and the
+// Stripe checkout follow (pages are built from these on each visit; nothing is stored).
+// The spectator price is SPECTATOR_PRICE_CENTS in wrangler.toml. The season upgrade price
+// is worked out automatically (season price minus what the person already paid).
+// Never type a price by hand in a text: use PRIORITY_PRICE_LABEL / SEASON_PRICE_LABEL / money().
 const PRIORITY_PRICE_CENTS = 300;
-const SEASON_PRICE_CENTS = 550;
+const SEASON_PRICE_CENTS = 750;
 const SEASON_LABEL = "26/27";
 const SEASON_VALID_UNTIL = "2027-07-31"; // last day the pass counts (UTC date)
 const PRIORITY_CURRENCY = "usd";
@@ -4151,7 +4156,7 @@ async function updateEmailContent(env: Env, s: any): Promise<{ subject: string; 
   const intro =
     "I'm Francesco. I am HYROX Pro athlete, I used my coding skills to build RoxRaceAlerts out of pure frustration as I kept not having a simple free tool to monitors races and tickets and decided to make it available to anyone. Thanks for being one of the first to use it!";
   const news: [string, string][] = [
-    ["Priority alerts:", "since so many people monitor the same races, we have introduced Priority. With just $3 per race you can receive notifications of some tickets available before others."],
+    ["Priority alerts:", `since so many people monitor the same races, we have introduced Priority. With just ${PRIORITY_PRICE_LABEL} per race you can receive notifications of some tickets available before others.`],
     ["WhatsApp alerts:", "with Priority you also get WhatsApp notifications."],
     ["Telegram alerts:", "free for everyone. Get your alerts on Telegram too."],
     ["Easier interface:", "we made the interface easier."],
@@ -8616,7 +8621,7 @@ async function handleRacePage(req: Request, env: Env, slug: string): Promise<Res
 // stay in the title and H1: the 2026-10-27 rewrite dropped the first and the brand search slipped.
 const HOME_TITLE = "HYROX Race Alerts & Ticket Alerts (Free) | RoxRaceAlerts";
 const HOME_DESCRIPTION =
-  "Free HYROX race alerts: get notified the second tickets go on sale or a sold-out spot comes back. Every HYROX race worldwide, by email or Telegram. Priority from $3, no subscription.";
+  `Free HYROX race alerts: get notified the second tickets go on sale or a sold-out spot comes back. Every HYROX race worldwide, by email or Telegram. Priority from ${PRIORITY_PRICE_LABEL}, no subscription.`;
 
 /** The race list as HTML, same shape the page script renders, so the page reads the same with
  * and without script. The script replaces it once the live feed has loaded. */
@@ -11197,10 +11202,10 @@ const EVERGREEN_POSTS: { slides: Slide[]; caption: string }[] = [
   },
   {
     slides: [
-      { kind: "card", card: { badge: "PRIORITY", titleLines: ["BE FIRST", "IN LINE"], line1: "Alerted before everyone else", line2: "$3 per race, WhatsApp included", ...IG_FOOTER } },
+      { kind: "card", card: { badge: "PRIORITY", titleLines: ["BE FIRST", "IN LINE"], line1: "Alerted before everyone else", line2: `${PRIORITY_PRICE_LABEL} per race, WhatsApp included`, ...IG_FOOTER } },
       IG_CTA_SLIDE,
     ],
-    caption: `When a sold-out spot comes back, minutes matter. ⚡\n\nPriority members are alerted before everyone else, with a WhatsApp notification. $3 per race, one-off. Free alerts stay free, always.\n\nLink in bio.\n\n${IG_TAGS}`,
+    caption: `When a sold-out spot comes back, minutes matter. ⚡\n\nPriority members are alerted before everyone else, with a WhatsApp notification. ${PRIORITY_PRICE_LABEL} per race, one-off. Free alerts stay free, always.\n\nLink in bio.\n\n${IG_TAGS}`,
   },
 ];
 
