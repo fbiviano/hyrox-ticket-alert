@@ -1664,7 +1664,6 @@ async function handleSignupPage(req: Request, env: Env, previewPartners = false)
 
   const browseSection = `<details class="browse" id="browseEvents" open>
       <summary class="browse-toggle">On sale now &amp; not on sale yet <span class="chev">&#9656;</span></summary>
-      ${eventSummaryLine(events)}
       <div id="eventList" class="event-list">${eventListHtml(events)}</div>
     </details>`;
 
