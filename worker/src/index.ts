@@ -1670,7 +1670,6 @@ async function handleSignupPage(req: Request, env: Env, previewPartners = false)
 
   // 2026-11-02: 2 of the 3 Nashville buyers paid for spectator tickets - family and friends
   // didn't know we cover them.
-  const SPECTATOR_LINE = "Coming to watch? Spectator tickets sell out too - we alert you when they're back.";
   const hero = `<div class="hero">
     <h1><span class="eyebrow">HYROX race alerts<span class="sr-colon">: </span></span><span class="h1-main">get notified when tickets go on sale or come back</span></h1>
     <p class="hero-sub">Free alerts for every HYROX race worldwide: tickets on sale, pre-sales, and sold-out spots coming back.</p>
@@ -1723,7 +1722,6 @@ async function handleSignupPage(req: Request, env: Env, previewPartners = false)
           <div class="card">
             <h2>Monitor race tickets</h2>
             ${gotLine}
-            <p class="hint">${SPECTATOR_LINE}</p>
             <form method="POST" action="/subscribe" id="signupForm">
               ${searchBox}
               <div class="submit-step" style="display:none">
@@ -1768,7 +1766,7 @@ async function handleSignupPage(req: Request, env: Env, previewPartners = false)
         <div class="card">
           <h2>Monitor race tickets</h2>
             ${gotLine}
-          <p class="hint">Paste the HYROX event page you care about, pick your ticket(s), enter your email, confirm it, done. ${SPECTATOR_LINE}</p>
+          <p class="hint">Paste the HYROX event page you care about, pick your ticket(s), enter your email, confirm it, done.</p>
           <form method="POST" action="/subscribe" id="signupForm">
             ${searchBox}
             <div class="submit-step" style="display:none">
@@ -9775,7 +9773,7 @@ async function athleteQuotesHtml(env: Env): Promise<string> {
   </div>`;
 }
 
-/** One quiet line at the top of the sign-up box (2026-12-12): "100+ people already got their ticket
+/** One quiet line at the top of the sign-up box (2026-12-12): "100+ Hyroxers already got their ticket
  * with this alert". 100 is the owner's estimate (his call): only some people press "Yes, I got it"
  * (34 had on that day, after 2,300+ "Ticket available" emails). Once more than 100 have pressed it,
  * the line shows that count instead, rounded down to the ten. */
@@ -9784,7 +9782,7 @@ async function gotTicketLineHtml(env: Env): Promise<string> {
     .first<any>()
     .catch(() => null);
   const n = Math.max(100, Math.floor((Number(row?.n) || 0) / 10) * 10);
-  return `<p class="hint" style="margin:0 0 12px"><span style="color:#1e7e34">&#10003;</span> <b>${n}+ people</b> already got their ticket with this alert</p>`;
+  return `<p class="hint" style="margin:0 0 12px"><span style="color:#1e7e34">&#10003;</span> <b>${n}+ Hyroxers</b> already got their ticket with this alert</p>`;
 }
 
 /** Read-only log of feedback submitted via /feedback, plus a delete
