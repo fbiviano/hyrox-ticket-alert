@@ -9473,12 +9473,21 @@ async function sendStartEmail(env: Env, a: any, kind: "found" | "reminder" | "wa
           : `The start list for ${a.race_name} is not out yet. HYROX publishes it about 3 days before the race, and we email you the start time for "${a.query_name}" the moment it is there.`;
   const note = quiet ? "" : "This is the planned start from the official HYROX start list. HYROX can change it and a race day can run late, so check again on the day.";
   const again = `${env.SITE_URL}/start-time?race=${encodeURIComponent(a.race_slug)}&name=${encodeURIComponent(a.query_name)}`;
+  // Official HYROX links: the person's own start list page (when one person is fixed) and the results site for race day.
+  const base = quiet ? "" : await startListUrl().catch(() => "");
+  const own = base && a.idp && !picks.length ? `${base}?content=detail&pid=startlist_list&idp=${a.idp}&lang=EN_CAP` : "";
+  const site = base || START_LIST_HOME;
+  const offHtml = quiet ? "" : `<p>${own ? `<a href="${own}">${escapeHtml(who)} on the official HYROX start list</a><br>` : ""}<a href="${site}">Follow the race on the official HYROX results site</a></p>`;
+  const offText = quiet ? "" : `${own ? `${who} on the official HYROX start list: ${own}
+` : ""}Follow the race on the official HYROX results site: ${site}
+
+`;
   await sendEmail(
     env,
     a.email,
     subject,
-    `<p>${escapeHtml(intro)}</p>${lines.length ? `<ul>${lines.map((l, i) => `<li><b>${escapeHtml(l)}</b>${picks[i] ? ` <a href="${picks[i]}">This is my friend</a>` : ""}</li>`).join("")}</ul>` : ""}${note ? `<p>${escapeHtml(note)}</p><p><a href="${again}">Check the start time again</a></p>` : ""}<p><small>You asked for this on RoxRaceAlerts. <a href="${stop}">Stop these emails</a>.</small></p>`,
-    `${intro}\n\n${lines.map((l, i) => `- ${l}${picks[i] ? `\n  This is my friend: ${picks[i]}` : ""}`).join("\n")}${lines.length ? "\n\n" : ""}${note ? `${note}\n\nCheck again: ${again}\n\n` : ""}Stop these emails: ${stop}`
+    `<p>${escapeHtml(intro)}</p>${lines.length ? `<ul>${lines.map((l, i) => `<li><b>${escapeHtml(l)}</b>${picks[i] ? ` <a href="${picks[i]}">This is my friend</a>` : ""}</li>`).join("")}</ul>` : ""}${note ? `<p>${escapeHtml(note)}</p>` : ""}${offHtml}<p><small>You asked for this on RoxRaceAlerts. <a href="${stop}">Stop these emails</a>.</small></p>`,
+    `${intro}\n\n${lines.map((l, i) => `- ${l}${picks[i] ? `\n  This is my friend: ${picks[i]}` : ""}`).join("\n")}${lines.length ? "\n\n" : ""}${note ? `${note}\n\n` : ""}${offText}Stop these emails: ${stop}`
   );
 }
 
