@@ -7841,6 +7841,8 @@ async function handleYearPage(req: Request, env: Env, year: number): Promise<Res
         .map((e) => `<li><span>${where(e)}<br><span class="hint">${escapeHtml(`${dates(e)}${e.venue_name ? ` · ${e.venue_name}` : ""}`)}</span></span><span class="event-badge ${status(e).cls}" style="align-self:center">${status(e).badge}</span></li>`)
         .join("")}</ul></div>`
     )
+    // The compact alert box after the second month (his request, 2026-12-14).
+    .map((html, i) => (i === 1 ? html + ARTICLE_CTA_SLIM : html))
     .join("");
   // Cities without a new date, by the month of their last race (January first).
   const byMonth = new Map<number, DirectoryEvent[]>();
