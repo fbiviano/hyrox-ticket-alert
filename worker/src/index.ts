@@ -9367,10 +9367,15 @@ const startRowLine = (r: StartRow) => {
   return `${r.name}: ${r.day}${w.time ? ` at ${w.time}` : ""} (${r.wave.replace(/^\d{1,2}:\d{2}\s*/, "") || r.division})${w.arrive ? `, arrive by ${w.arrive}` : ""}`;
 };
 
+let startColumnsAdded = false;
 async function ensureStartAlerts(env: Env): Promise<void> {
   await env.DB.prepare(
-    "CREATE TABLE IF NOT EXISTS start_alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT NOT NULL UNIQUE, email TEXT NOT NULL, race_slug TEXT NOT NULL, race_name TEXT NOT NULL, query_name TEXT NOT NULL, athlete TEXT, detail TEXT, idp TEXT, race_day TEXT, race_end TEXT, status TEXT NOT NULL DEFAULT 'waiting', created_at TEXT NOT NULL DEFAULT (datetime('now')), found_at TEXT, reminded_at TEXT)"
+    "CREATE TABLE IF NOT EXISTS start_alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT NOT NULL UNIQUE, email TEXT NOT NULL, race_slug TEXT NOT NULL, race_name TEXT NOT NULL, query_name TEXT NOT NULL, athlete TEXT, detail TEXT, idp TEXT, race_day TEXT, race_end TEXT, status TEXT NOT NULL DEFAULT 'waiting', created_at TEXT NOT NULL DEFAULT (datetime('now')), found_at TEXT, reminded_at TEXT, hour_sent_at TEXT, start_sent_at TEXT)"
   ).run();
+  if (!startColumnsAdded) {
+    startColumnsAdded = true;
+    for (const c of ["hour_sent_at", "start_sent_at"]) await env.DB.prepare(`ALTER TABLE start_alerts ADD COLUMN ${c} TEXT`).run().catch(() => undefined);
+  }
 }
 
 /** Races someone can look up or set an alert for: running now or still to come. */
@@ -9380,7 +9385,7 @@ function startFinderRaces(all: DirectoryEvent[]): DirectoryEvent[] {
 }
 
 const START_TITLE = "HYROX start time finder: when does your friend start? Free email alert";
-async function handleStartFinderPage(req: Request, env: Env, notice = ""): Promise<Response> {
+async function handleStartFinderPage(req: Request, env: Env, notice = "", noticeExtra = ""): Promise<Response> {
   const url = new URL(req.url);
   const subscriber = await getSessionSubscriber(req, env);
   const counts = subscriber ? await getWatchCounts(subscriber.id, env) : { tickets: 0, races: 0 };
@@ -9405,7 +9410,7 @@ async function handleStartFinderPage(req: Request, env: Env, notice = ""): Promi
     const hidden = `<input type="hidden" name="race" value="${escapeHtml(ev.slug || "")}"><input type="hidden" name="name" value="${escapeHtml(typed)}">`;
     const waitForm = (label: string) =>
       `<form method="post" action="/start-time/alert" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px">${hidden}${emailField}<button type="submit" style="margin:0;width:auto">${label}</button></form>
-       <p class="consent">One email with the start time when it is published, and a reminder the day before. We delete the name two days after the race.</p>`;
+       <p class="consent">One email with the start time when it is published, then reminders the day before, 1 hour before and when they start. We delete the name two days after the race.</p>`;
     if (listError) {
       result = `<div class="card"><h2>We couldn't reach the start list just now</h2><p>The official HYROX start list did not answer. Leave your email and we send you ${escapeHtml(typed)}'s start time as soon as we can read it.</p>${waitForm("Email me the start time")}</div>`;
     } else if (!group) {
@@ -9427,7 +9432,7 @@ async function handleStartFinderPage(req: Request, env: Env, notice = ""): Promi
               <form method="post" action="/start-time/alert" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;flex:1 1 260px;justify-content:flex-end">${hidden}<input type="hidden" name="idp" value="${escapeHtml(r.idp)}">${emailField}<button type="submit" style="margin:0;width:auto;padding:8px 14px;font-size:0.9rem">Email me this</button></form></li>`;
             })
             .join("")}</ul>
-          <p class="consent">"Email me this" sends you the start time now and a reminder the day before. Planned start times from the official HYROX start list; HYROX can change them, and a race day can run late. We delete the name two days after the race.</p></div>`
+          <p class="consent">"Email me this" sends you the start time now, then a reminder the day before, 1 hour before and when they start. Planned start times from the official HYROX start list; HYROX can change them, and a race day can run late. We delete the name two days after the race.</p></div>`
         : `<div class="card"><h2>No "${escapeHtml(typed)}" on the ${escapeHtml(raceName)} start list yet</h2><p>Check the spelling, or try the last name only. Athletes who personalised their ticket late can still be added. Leave your email and we tell you if the name appears.</p>${waitForm("Email me if it appears")}</div>`;
     }
   }
@@ -9441,7 +9446,7 @@ async function handleStartFinderPage(req: Request, env: Env, notice = ""): Promi
   const description = "Type a name and see when your friend starts at HYROX: race day, start time and when to arrive. Free email with the start time and a reminder the day before. No app.";
   const body = `${navBar("/", subscriber, counts.tickets + counts.races, !subscriber, env)}
     <div class="hero"><h1>When does your friend start at HYROX?</h1><p class="hero-sub">Type the name. See the start time, or set an alert now and get it the moment the start list is out. No app.</p></div>
-    ${notice ? `<div class="card"><p><b>${notice}</b></p></div>` : ""}
+    ${notice ? `<div class="card"><p><b>${notice}</b></p>${noticeExtra}</div>` : ""}
     <div class="card">
       <form method="get" action="/start-time" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
         <select name="race" required style="flex:1 1 220px;margin:0;min-width:0;max-width:100%">${races.length ? "" : `<option value="">No upcoming race</option>`}${races
@@ -9461,16 +9466,20 @@ async function handleStartFinderPage(req: Request, env: Env, notice = ""): Promi
   return page(`${START_TITLE} | RoxRaceAlerts`, body, {}, false, seo);
 }
 
-async function sendStartEmail(env: Env, a: any, kind: "found" | "reminder" | "waiting" | "missing", lines: string[], picks: string[] = []): Promise<void> {
+async function sendStartEmail(env: Env, a: any, kind: "found" | "reminder" | "waiting" | "missing" | "hour" | "start", lines: string[], picks: string[] = []): Promise<void> {
   const stop = `${env.SITE_URL}/start-time/stop?token=${a.token}`;
   const who = a.athlete || a.query_name;
-  const subject = kind === "reminder" ? `Tomorrow: ${who} at ${a.race_name}` : kind === "found" ? `Start time: ${who} at ${a.race_name}` : `We're watching the ${a.race_name} start list for ${who}`;
+  const subject = kind === "hour" ? `In 1 hour: ${who} starts at ${a.race_name}` : kind === "start" ? `${who} is starting now at ${a.race_name}` : kind === "reminder" ? `Tomorrow: ${who} at ${a.race_name}` : kind === "found" ? `Start time: ${who} at ${a.race_name}` : `We're watching the ${a.race_name} start list for ${who}`;
   const quiet = kind === "waiting" || kind === "missing";
   const intro =
-    kind === "reminder"
+    kind === "hour"
+      ? `${who} starts in about 1 hour at ${a.race_name}:`
+      : kind === "start"
+        ? `${who} is due to start now at ${a.race_name}. Go cheer!`
+        : kind === "reminder"
       ? `A reminder for tomorrow at ${a.race_name}:`
       : kind === "found"
-        ? picks.length ? `The ${a.race_name} start list has ${lines.length} people matching "${a.query_name}". Which one is your friend? Click the right one and we remind you the day before.` : `Here is the planned start at ${a.race_name}:`
+        ? picks.length ? `The ${a.race_name} start list has ${lines.length} people matching "${a.query_name}". Which one is your friend? Click the right one and we email you the day before, 1 hour before and when they start.` : `Here is the planned start at ${a.race_name}. We email you again the day before, 1 hour before and when they start.`
         : kind === "missing"
           ? `"${a.query_name}" is not on the ${a.race_name} start list yet. Athletes who personalise their ticket late are added later, and we email you the moment the name appears.`
           : `The start list for ${a.race_name} is not out yet. HYROX publishes it about 3 days before the race, and we email you the start time for "${a.query_name}" the moment it is there.`;
@@ -9543,7 +9552,7 @@ async function handleStartAlert(req: Request, env: Env): Promise<Response> {
   } catch (e) {
     console.error("start alert email failed:", e);
   }
-  return handleStartFinderPage(back, env, row ? `Done. We emailed ${escapeHtml(row.name)}'s start time to ${escapeHtml(email)}, and you get a reminder the day before.` : `Done. We email ${escapeHtml(email)} the moment "${escapeHtml(typed)}" has a start time at ${escapeHtml(raceName)}.`);
+  return handleStartFinderPage(new Request(`${env.SITE_URL}/start-time?race=${encodeURIComponent(slug)}`, { headers: req.headers }), env, row ? `Done. We emailed ${escapeHtml(row.name)}'s start time to ${escapeHtml(email)}. We email you again the day before, 1 hour before and when they start.` : `Done. We email ${escapeHtml(email)} the moment "${escapeHtml(typed)}" has a start time at ${escapeHtml(raceName)}.`, `<p style="margin:0"><a href="/start-time?race=${encodeURIComponent(slug)}"><button type="button" style="margin:0;width:auto">Add another friend</button></a></p>`);
 }
 
 async function handleStartStop(req: Request, env: Env): Promise<Response> {
@@ -9570,13 +9579,80 @@ async function handleStartPick(req: Request, env: Env): Promise<Response> {
   }
   if (!ev || !row) return handleStartFinderPage(home, env, "We couldn't find that person on the start list just now. Please try the link again in a few minutes.");
   await env.DB.prepare("UPDATE start_alerts SET athlete = ?, detail = ?, idp = ?, race_day = ?, status = 'found' WHERE id = ?").bind(row.name, startRowLine(row), row.idp, raceDayDate(ev, row.day) || null, a.id).run();
-  return handleStartFinderPage(home, env, `Got it: ${escapeHtml(startRowLine(row))}. We remind you the day before.`);
+  return handleStartFinderPage(home, env, `Got it: ${escapeHtml(startRowLine(row))}. We email you the day before, 1 hour before and when they start.`, `<p style="margin:0"><a href="/start-time?race=${encodeURIComponent(a.race_slug)}"><button type="button" style="margin:0;width:auto">Add another friend</button></a></p>`);
+}
+
+/** Time zone of a race city, for the "1 hour before" and "starting now" emails. Unknown -> "" and
+ * those two emails are simply not sent (the start time and the day-before reminder still are). */
+const CITY_TZ: Record<string, string> = {
+  "new-york": "America/New_York", washington: "America/New_York", "washington-d-c": "America/New_York", "washington-dc": "America/New_York", boston: "America/New_York", tampa: "America/New_York", miami: "America/New_York", "miami-beach": "America/New_York", "fort-lauderdale": "America/New_York", orlando: "America/New_York", atlanta: "America/New_York", charlotte: "America/New_York", philadelphia: "America/New_York",
+  nashville: "America/Chicago", chicago: "America/Chicago", dallas: "America/Chicago", houston: "America/Chicago", austin: "America/Chicago", "st-louis": "America/Chicago", minneapolis: "America/Chicago",
+  denver: "America/Denver", "salt-lake-city": "America/Denver", phoenix: "America/Phoenix",
+  anaheim: "America/Los_Angeles", "los-angeles": "America/Los_Angeles", "las-vegas": "America/Los_Angeles", "san-diego": "America/Los_Angeles", "san-francisco": "America/Los_Angeles", seattle: "America/Los_Angeles", portland: "America/Los_Angeles",
+  vancouver: "America/Vancouver", calgary: "America/Edmonton", toronto: "America/Toronto", ottawa: "America/Toronto", montreal: "America/Toronto",
+  perth: "Australia/Perth", melbourne: "Australia/Melbourne", sydney: "Australia/Sydney", brisbane: "Australia/Brisbane", adelaide: "Australia/Adelaide",
+  cancun: "America/Cancun",
+  cairo: "Africa/Cairo", "kuala-lumpur": "Asia/Kuala_Lumpur", helsinki: "Europe/Helsinki", auckland: "Pacific/Auckland", bangkok: "Asia/Bangkok", taipei: "Asia/Taipei", "buenos-aires": "America/Argentina/Buenos_Aires", copenhagen: "Europe/Copenhagen", riga: "Europe/Riga", athens: "Europe/Athens", oslo: "Europe/Oslo", budapest: "Europe/Budapest", singapore: "Asia/Singapore", "hong-kong": "Asia/Hong_Kong",
+};
+const COUNTRY_TZ: Record<string, string> = {
+  uk: "Europe/London", ireland: "Europe/Dublin", germany: "Europe/Berlin", netherlands: "Europe/Amsterdam", belgium: "Europe/Brussels", france: "Europe/Paris", spain: "Europe/Madrid", italy: "Europe/Rome", switzerland: "Europe/Zurich", austria: "Europe/Vienna", poland: "Europe/Warsaw", sweden: "Europe/Stockholm", portugal: "Europe/Lisbon", turkey: "Europe/Istanbul", mexico: "America/Mexico_City", brazil: "America/Sao_Paulo", japan: "Asia/Tokyo", "south-korea": "Asia/Seoul", china: "Asia/Shanghai", india: "Asia/Kolkata", uae: "Asia/Dubai", "south-africa": "Africa/Johannesburg",
+};
+function raceTimeZone(raceSlug: string): string {
+  const city = raceSlug.replace(/-(i|ii|iii|\d{4})$/, "");
+  if (CITY_TZ[city]) return CITY_TZ[city];
+  const hit = Object.keys(CITY_TZ).find((k) => city.startsWith(`${k}-`));
+  if (hit) return CITY_TZ[hit];
+  if (city === "tenerife") return "Atlantic/Canary";
+  const c = countryOfCity(city);
+  return c && COUNTRY_TZ[c] ? COUNTRY_TZ[c] : "";
+}
+/** "2026-12-17" + "16:10" in Europe/Brussels -> the moment in UTC (ms). */
+function localToUtc(dayIso: string, hhmm: string, tz: string): number {
+  const [h, m] = hhmm.split(":").map(Number);
+  const guess = Date.parse(`${dayIso}T00:00:00Z`) + (h * 60 + m) * 60_000;
+  const offset = (t: number) => {
+    const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).formatToParts(new Date(t)).map((x) => [x.type, x.value]));
+    return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute) - t;
+  };
+  const first = guess - offset(guess);
+  return guess - offset(first);
+}
+
+/** Every two minutes: "in 1 hour" and "starting now" emails for people whose friend was found.
+ * `now` can be set on staging to test without waiting for a race. */
+async function runStartNowAlerts(env: Env, now = Date.now()): Promise<string> {
+  const today = new Date(now).toISOString().slice(0, 10);
+  const { results } = await env.DB.prepare(
+    "SELECT * FROM start_alerts WHERE status = 'found' AND detail IS NOT NULL AND race_day BETWEEN date(?, '-1 day') AND date(?, '+1 day') AND (hour_sent_at IS NULL OR start_sent_at IS NULL) LIMIT 200"
+  )
+    .bind(today, today)
+    .all<any>();
+  let hour = 0;
+  let start = 0;
+  for (const a of results || []) {
+    const tz = raceTimeZone(a.race_slug);
+    const t = String(a.detail).match(/ at (\d{1,2}:\d{2}) /);
+    if (!tz || !t) continue;
+    const at = localToUtc(a.race_day, t[1], tz);
+    if (!a.hour_sent_at && now >= at - 60 * 60_000 && now < at - 10 * 60_000) {
+      await env.DB.prepare("UPDATE start_alerts SET hour_sent_at = datetime('now') WHERE id = ? AND hour_sent_at IS NULL").bind(a.id).run();
+      await sendStartEmail(env, a, "hour", [a.detail]).catch((e) => console.error("start hour email failed:", e));
+      hour++;
+    } else if (!a.start_sent_at && now >= at && now < at + 20 * 60_000) {
+      await env.DB.prepare("UPDATE start_alerts SET start_sent_at = datetime('now'), hour_sent_at = COALESCE(hour_sent_at, 'skipped') WHERE id = ? AND start_sent_at IS NULL").bind(a.id).run();
+      await sendStartEmail(env, a, "start", [a.detail]).catch((e) => console.error("start now email failed:", e));
+      start++;
+    }
+  }
+  return `hour ${hour}, start ${start}`;
 }
 
 /** Timed job: send start times that have been published since someone asked, the day-before
  * reminders, and delete everything two days after its race. At most once every 30 minutes. */
-async function runStartAlerts(env: Env, force = false): Promise<string> {
+async function runStartAlerts(env: Env, force = false, now?: number): Promise<string> {
   await ensureStartAlerts(env);
+  const live = await runStartNowAlerts(env, now).catch((e) => (console.error("start now alerts failed:", e), "failed"));
+  if (now) return live;
   if (!force) {
     const last = await env.DB.prepare("SELECT value FROM kv_meta WHERE key = 'startlist:alerts_run' AND value >= datetime('now', '-30 minutes')").first<any>();
     if (last) return "skipped";
@@ -12523,7 +12599,7 @@ const worker = {
       if (url.pathname === "/start-time/alert" && req.method === "POST") return await handleStartAlert(req, env);
       if (url.pathname === "/start-time/stop" && req.method === "GET") return await handleStartStop(req, env);
       if (url.pathname === "/start-time/pick" && req.method === "GET") return await handleStartPick(req, env);
-      if (url.pathname === "/start-time/run" && req.method === "GET" && env.EMAIL_DRY_RUN === "1") return new Response(await runStartAlerts(env, true));
+      if (url.pathname === "/start-time/run" && req.method === "GET" && env.EMAIL_DRY_RUN === "1") return new Response(await runStartAlerts(env, true, url.searchParams.get("now") ? Date.parse(url.searchParams.get("now")!) : undefined));
       if (url.pathname === "/hyrox-schedule" && req.method === "GET") return await handleSchedulePage(req, env);
       if ((url.pathname === "/schedule" || url.pathname === "/hyrox-schedule/" || url.pathname === "/hyrox-calendar") && req.method === "GET") return Response.redirect(`${env.SITE_URL}/hyrox-schedule`, 301);
       if (url.pathname === "/about" && req.method === "GET") return await handleAboutPage(req, env);
