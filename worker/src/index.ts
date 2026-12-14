@@ -9199,6 +9199,368 @@ async function handleAboutPage(req: Request, env: Env): Promise<Response> {
   );
 }
 
+// ---------------------------------------------------------------------------------------------
+// Start time finder (2026-12-14, his idea): type a person's name, see when they start, get it by
+// email - no app. Data: the official public start list on results.hyrox.com (Mika Timing), searched
+// by name per race day and division. "hyrox start list" 1,900 searches a month in the UK, "hyrox
+// start times" 1,300, per-race versions ("hyrox london start times" 320) with almost no competition.
+// Names are kept only until two days after the race.
+// ---------------------------------------------------------------------------------------------
+const START_LIST_HOME = "https://results.hyrox.com/";
+let startListBase: { url: string; at: number } | null = null;
+/** The current season's address on the results site (results.hyrox.com forwards to it). */
+async function startListUrl(): Promise<string> {
+  if (startListBase && Date.now() - startListBase.at < 6 * 3600_000) return startListBase.url;
+  const resp = await fetch(START_LIST_HOME, { headers: HEADERS, redirect: "follow" });
+  const m = resp.url.match(/^https:\/\/results\.hyrox\.com\/season-\d+\//);
+  const url = m ? m[0] : `${START_LIST_HOME}season-9/`;
+  startListBase = { url, at: Date.now() };
+  return url;
+}
+
+type StartFields = { groups: string[]; events: [string, string][] };
+/** Races with a published start list, and (for one race) its race days and divisions. */
+async function startListFields(group = ""): Promise<StartFields> {
+  const u = new URL(await startListUrl());
+  u.searchParams.set("content", "ajax2");
+  u.searchParams.set("func", "getSearchFields");
+  if (group) u.searchParams.set("options[b][search][event_main_group]", group);
+  u.searchParams.set("options[pid]", "startlist");
+  u.searchParams.set("options[lang]", "EN_CAP");
+  const resp = await fetch(u.toString(), { headers: HEADERS });
+  if (!resp.ok) throw new Error(`start list fields ${resp.status}`);
+  const f = ((await resp.json()) as any)?.branches?.search?.fields || {};
+  const pairs = (k: string): [string, string][] => (f[k]?.data || []).filter((x: any) => Array.isArray(x.v)).map((x: any) => [String(x.v[0]), String(x.v[1])]);
+  return { groups: pairs("event_main_group").map((p) => p[0]), events: group ? pairs("event") : [] };
+}
+
+/** Published start lists, cached for 20 minutes (a list appears about 3 days before a race). */
+async function startListGroups(env: Env): Promise<string[]> {
+  const row = await env.DB.prepare("SELECT value FROM kv_meta WHERE key = 'startlist:groups'").first<any>();
+  try {
+    const c = row ? JSON.parse(row.value) : null;
+    if (c && Date.now() - c.at < 20 * 60_000) return c.groups;
+  } catch {}
+  const { groups } = await startListFields();
+  await env.DB.prepare("INSERT OR REPLACE INTO kv_meta (key, value) VALUES ('startlist:groups', ?)").bind(JSON.stringify({ at: Date.now(), groups })).run();
+  return groups;
+}
+
+const plainWord = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+/** The start list of a race ("2026 Gent" for HYROX Gent in December 2026), if it is published. */
+function startGroupFor(ev: DirectoryEvent, groups: string[]): string {
+  const year = (ev.event_date || "").slice(0, 4);
+  const city = plainWord(shortRaceName(ev.title).city).replace(/\b(i|ii|iii)$/, "").trim();
+  if (!year || !city) return "";
+  const kids = /youngstars/i.test(ev.title);
+  const hits = groups.filter((g) => g.startsWith(year) && /youngstars/i.test(g) === kids && ` ${plainWord(g)} `.includes(` ${city} `));
+  return hits.sort((a, b) => a.length - b.length)[0] || "";
+}
+
+type StartRow = { name: string; nation: string; bib: string; age: string; day: string; wave: string; division: string; idp: string };
+function parseStartRows(html: string, division: string): StartRow[] {
+  const rows: StartRow[] = [];
+  const text = (s: string) => s.replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&#0?39;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, " ").trim();
+  for (const li of html.split(/<li class="[^"]*list-group-item row[^"]*">/).slice(1)) {
+    const a = li.match(/type-fullname"><a href="([^"]*)">([\s\S]*?)<\/a>/);
+    if (!a) continue;
+    const field = (label: string) => {
+      const m = li.match(new RegExp(`list-label">${label}</div>([^<]*)<`));
+      return m ? text(m[1]) : "";
+    };
+    rows.push({
+      name: text(a[2]),
+      nation: (li.match(/nation__abbr">([^<]*)</) || [])[1] || "",
+      bib: field("Bib no\\."),
+      age: field("Age Group"),
+      day: field("Day"),
+      wave: field("Startwave"),
+      division: division.replace(/\s*-\s*[A-Za-z]+day$/, ""),
+      idp: (a[1].match(/idp=([A-Za-z0-9]+)/) || [])[1] || "",
+    });
+  }
+  return rows;
+}
+
+/** Everyone on a race's start list matching a typed name ("Anna Peeters" or "Peeters Anna"). */
+async function searchStartList(group: string, typed: string): Promise<StartRow[]> {
+  const words = typed.trim().split(/\s+/).filter(Boolean).slice(0, 5);
+  if (!words.length) return [];
+  const base = await startListUrl();
+  const { events } = await startListFields(group);
+  const run = async (last: string, first: string): Promise<StartRow[]> => {
+    const out: StartRow[] = [];
+    for (let i = 0; i < events.length; i += 8) {
+      const part = await Promise.all(
+        events.slice(i, i + 8).map(async ([code, label]) => {
+          const fd = new FormData();
+          fd.set("lang", "EN_CAP");
+          fd.set("startpage", "startlist_responsive");
+          fd.set("startpage_type", "search");
+          fd.set("event_main_group", group);
+          fd.set("event", code);
+          fd.set("search[name]", last);
+          if (first) fd.set("search[firstname]", first);
+          fd.set("num_results", "25");
+          const resp = await fetch(`${base}?pid=startlist_list&pidp=ranking_nav`, { method: "POST", headers: HEADERS, body: fd });
+          return resp.ok ? parseStartRows(await resp.text(), label) : [];
+        })
+      );
+      for (const p of part) out.push(...p);
+      if (out.length >= 40) break;
+    }
+    return out;
+  };
+  // "First Last" first; if nothing, the other way round ("Last First").
+  let rows = await run(words[words.length - 1], words.slice(0, -1).join(" "));
+  if (!rows.length && words.length > 1) rows = await run(words[0], words.slice(1).join(" "));
+  const seen = new Set<string>();
+  return rows.filter((r) => (seen.has(r.idp + r.wave) ? false : (seen.add(r.idp + r.wave), true))).slice(0, 40);
+}
+
+/** "16:10 HYROX WOMEN" -> { time: "16:10", arrive: "14:40" } (the official FAQ: arrive 90 minutes before). */
+function waveTimes(wave: string): { time: string; arrive: string } {
+  const m = wave.match(/^(\d{1,2}):(\d{2})/);
+  if (!m) return { time: "", arrive: "" };
+  const mins = Math.max(0, Number(m[1]) * 60 + Number(m[2]) - 90);
+  return { time: `${m[1]}:${m[2]}`, arrive: `${Math.floor(mins / 60)}:${String(mins % 60).padStart(2, "0")}` };
+}
+/** The calendar date of "Thursday" inside a race's dates. */
+function raceDayDate(ev: DirectoryEvent, dayName: string): string {
+  if (!ev.event_date) return "";
+  const end = ev.event_end_date && ev.event_end_date > ev.event_date ? ev.event_end_date : ev.event_date;
+  for (let t = Date.parse(`${ev.event_date}T00:00:00Z`), i = 0; i < 14 && new Date(t).toISOString().slice(0, 10) <= end; i++, t += 86400_000) {
+    if (new Intl.DateTimeFormat("en-GB", { weekday: "long", timeZone: "UTC" }).format(new Date(t)).toLowerCase() === dayName.toLowerCase()) return new Date(t).toISOString().slice(0, 10);
+  }
+  return "";
+}
+const startRowLine = (r: StartRow) => {
+  const w = waveTimes(r.wave);
+  return `${r.name}: ${r.day}${w.time ? ` at ${w.time}` : ""} (${r.wave.replace(/^\d{1,2}:\d{2}\s*/, "") || r.division})${w.arrive ? `, arrive by ${w.arrive}` : ""}`;
+};
+
+async function ensureStartAlerts(env: Env): Promise<void> {
+  await env.DB.prepare(
+    "CREATE TABLE IF NOT EXISTS start_alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT NOT NULL UNIQUE, email TEXT NOT NULL, race_slug TEXT NOT NULL, race_name TEXT NOT NULL, query_name TEXT NOT NULL, athlete TEXT, detail TEXT, idp TEXT, race_day TEXT, race_end TEXT, status TEXT NOT NULL DEFAULT 'waiting', created_at TEXT NOT NULL DEFAULT (datetime('now')), found_at TEXT, reminded_at TEXT)"
+  ).run();
+}
+
+/** Races someone can look up: running now or starting within six weeks. */
+function startFinderRaces(all: DirectoryEvent[]): DirectoryEvent[] {
+  const today = todayIso();
+  const until = new Date(Date.now() + 42 * 86400_000).toISOString().slice(0, 10);
+  return all.filter((e) => !!e.event_date && !/youngstars/i.test(e.title) && (e.event_end_date || e.event_date) >= today && e.event_date <= until);
+}
+
+const START_TITLE = "HYROX start time finder: when does your friend start? Free email alert";
+async function handleStartFinderPage(req: Request, env: Env, notice = ""): Promise<Response> {
+  const url = new URL(req.url);
+  const subscriber = await getSessionSubscriber(req, env);
+  const counts = subscriber ? await getWatchCounts(subscriber.id, env) : { tickets: 0, races: 0 };
+  const races = startFinderRaces(await listDirectoryEvents(env));
+  const slug = url.searchParams.get("race") || "";
+  const typed = (url.searchParams.get("name") || "").replace(/[<>"]/g, "").trim().slice(0, 60);
+  const ev = races.find((e) => e.slug === slug);
+  const day = (iso: string) => new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", timeZone: "UTC" }).format(new Date(`${iso}T00:00:00Z`));
+  let groups: string[] = [];
+  let listError = false;
+  try {
+    groups = await startListGroups(env);
+  } catch (e) {
+    listError = true;
+    console.error("start list groups failed:", e);
+  }
+  const emailField = `<input type="email" name="email" required placeholder="Your email" value="${escapeHtml(subscriber?.email || "")}" style="flex:1 1 200px;margin:0">`;
+  let result = "";
+  if (ev && typed.length >= 2) {
+    const raceName = shortRaceName(ev.title).name || ev.title;
+    const group = startGroupFor(ev, groups);
+    const hidden = `<input type="hidden" name="race" value="${escapeHtml(ev.slug || "")}"><input type="hidden" name="name" value="${escapeHtml(typed)}">`;
+    const waitForm = (label: string) =>
+      `<form method="post" action="/start-time/alert" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px">${hidden}${emailField}<button type="submit" style="margin:0;width:auto">${label}</button></form>
+       <p class="consent">One email with the start time when it is published, and a reminder the day before. We delete the name two days after the race.</p>`;
+    if (listError) {
+      result = `<div class="card"><h2>We couldn't reach the start list just now</h2><p>The official HYROX start list did not answer. Leave your email and we send you ${escapeHtml(typed)}'s start time as soon as we can read it.</p>${waitForm("Email me the start time")}</div>`;
+    } else if (!group) {
+      const due = ev.event_date ? day(new Date(Date.parse(`${ev.event_date}T00:00:00Z`) - 3 * 86400_000).toISOString().slice(0, 10)) : "";
+      result = `<div class="card"><h2>The ${escapeHtml(raceName)} start list is not out yet</h2><p>HYROX publishes start times about 3 days before a race${due ? `, so around ${escapeHtml(due)}` : ""}. Leave your email and we send you ${escapeHtml(typed)}'s start time the moment it is published.</p>${waitForm("Email me when it's out")}</div>`;
+    } else {
+      let rows: StartRow[] = [];
+      try {
+        rows = await searchStartList(group, typed);
+      } catch (e) {
+        console.error("start list search failed:", e);
+      }
+      result = rows.length
+        ? `<div class="card"><h2>${rows.length === 1 ? "Found" : `${rows.length} matches`} at ${escapeHtml(raceName)}</h2>
+          <ul class="status-list">${rows
+            .map((r) => {
+              const w = waveTimes(r.wave);
+              return `<li style="flex-wrap:wrap;gap:8px"><span><b>${escapeHtml(r.name)}</b>${r.nation ? ` <span class="hint">${escapeHtml(r.nation)}</span>` : ""}<br><span class="hint">${escapeHtml(`${r.division} · ${r.age ? `age group ${r.age} · ` : ""}bib ${r.bib}`)}</span><br><b>${escapeHtml(r.day)}${w.time ? ` at ${escapeHtml(w.time)}` : ""}</b>${w.arrive ? ` <span class="hint">arrive by ${escapeHtml(w.arrive)}</span>` : ""}</span>
+              <form method="post" action="/start-time/alert" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;flex:1 1 260px;justify-content:flex-end">${hidden}<input type="hidden" name="idp" value="${escapeHtml(r.idp)}">${emailField}<button type="submit" style="margin:0;width:auto;padding:8px 14px;font-size:0.9rem">Email me this</button></form></li>`;
+            })
+            .join("")}</ul>
+          <p class="consent">"Email me this" sends you the start time now and a reminder the day before. Planned start times from the official HYROX start list; HYROX can change them, and a race day can run late. We delete the name two days after the race.</p></div>`
+        : `<div class="card"><h2>No "${escapeHtml(typed)}" on the ${escapeHtml(raceName)} start list yet</h2><p>Check the spelling, or try the last name only. Athletes who personalised their ticket late can still be added. Leave your email and we tell you if the name appears.</p>${waitForm("Email me if it appears")}</div>`;
+    }
+  }
+  const faq: [string, string][] = [
+    ["How do I find someone's HYROX start time?", "Pick the race, type the name and press Find. We search the official HYROX start list and show the race day, the start time and the division. No app and no account needed."],
+    ["When are HYROX start times published?", "About 3 days before the event, according to the official HYROX FAQ. If the list is not out yet, leave your email and we send you the start time the moment it is published."],
+    ["When should I be at the venue to watch?", "The official HYROX FAQ asks athletes to arrive 90 minutes before their start. As a spectator, be inside before the start time; a HYROX race takes about 1.5 hours on average."],
+    ["Is the start time final?", "It is the planned start from the official start list. HYROX can change it and a race day can run late, so check the official start list again on the day."],
+    ["Is this the official HYROX start list?", "No. RoxRaceAlerts is an independent service. The data comes from the official start list on results.hyrox.com, which remains the source of truth."],
+  ];
+  const description = "Type a name and see when your friend starts at HYROX: race day, start time and when to arrive. Free email with the start time and a reminder the day before. No app.";
+  const body = `${navBar("/", subscriber, counts.tickets + counts.races, !subscriber, env)}
+    <div class="hero"><h1>When does your friend start at HYROX?</h1><p class="hero-sub">Type the name. See the start time. Get it by email, with a reminder the day before. No app.</p></div>
+    ${notice ? `<div class="card"><p><b>${notice}</b></p></div>` : ""}
+    <div class="card">
+      <form method="get" action="/start-time" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+        <select name="race" required style="flex:1 1 220px;margin:0">${races.length ? "" : `<option value="">No race in the next six weeks</option>`}${races
+          .map((e) => `<option value="${escapeHtml(e.slug || "")}"${e.slug === slug ? " selected" : ""}>${escapeHtml(`${shortRaceName(e.title).name || e.title} · ${day(e.event_date!)}${startGroupFor(e, groups) ? " · start list out" : ""}`)}</option>`)
+          .join("")}</select>
+        <input type="text" name="name" required minlength="2" maxlength="60" placeholder="First and last name" value="${escapeHtml(typed)}" style="flex:1 1 220px;margin:0">
+        <button type="submit" style="margin:0;width:auto">Find</button>
+      </form>
+    </div>
+    ${result}
+    <div class="card faq"><h2>Questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
+    <div class="card race-links"><h2>More</h2><a href="/guides/hyrox-start-times">HYROX start times: when they come out and where to find yours</a><a href="/guides/hyrox-spectator-tickets">HYROX spectator tickets</a></div>`;
+  const seo = articleSeo(env, "/start-time", START_TITLE, description, faq);
+  if (slug || typed) seo.canonical = `${env.SITE_URL}/start-time`;
+  return page(`${START_TITLE} | RoxRaceAlerts`, body, {}, false, seo);
+}
+
+async function sendStartEmail(env: Env, a: any, kind: "found" | "reminder" | "waiting" | "missing", lines: string[]): Promise<void> {
+  const stop = `${env.SITE_URL}/start-time/stop?token=${a.token}`;
+  const who = a.athlete || a.query_name;
+  const subject = kind === "reminder" ? `Tomorrow: ${who} at ${a.race_name}` : kind === "found" ? `Start time: ${who} at ${a.race_name}` : `We're watching the ${a.race_name} start list for ${who}`;
+  const quiet = kind === "waiting" || kind === "missing";
+  const intro =
+    kind === "reminder"
+      ? `A reminder for tomorrow at ${a.race_name}:`
+      : kind === "found"
+        ? `Here is the planned start at ${a.race_name}:`
+        : kind === "missing"
+          ? `"${a.query_name}" is not on the ${a.race_name} start list yet. Athletes who personalise their ticket late are added later, and we email you the moment the name appears.`
+          : `The start list for ${a.race_name} is not out yet. HYROX publishes it about 3 days before the race, and we email you the start time for "${a.query_name}" the moment it is there.`;
+  const note = quiet ? "" : "This is the planned start from the official HYROX start list. HYROX can change it and a race day can run late, so check again on the day.";
+  const again = `${env.SITE_URL}/start-time?race=${encodeURIComponent(a.race_slug)}&name=${encodeURIComponent(a.query_name)}`;
+  await sendEmail(
+    env,
+    a.email,
+    subject,
+    `<p>${escapeHtml(intro)}</p>${lines.length ? `<ul>${lines.map((l) => `<li><b>${escapeHtml(l)}</b></li>`).join("")}</ul>` : ""}${note ? `<p>${escapeHtml(note)}</p><p><a href="${again}">Check the start time again</a></p>` : ""}<p><small>You asked for this on RoxRaceAlerts. <a href="${stop}">Stop these emails</a>.</small></p>`,
+    `${intro}\n\n${lines.map((l) => `- ${l}`).join("\n")}${lines.length ? "\n\n" : ""}${note ? `${note}\n\nCheck again: ${again}\n\n` : ""}Stop these emails: ${stop}`
+  );
+}
+
+async function handleStartAlert(req: Request, env: Env): Promise<Response> {
+  const form = await req.formData();
+  const email = fixEmailTypos(String(form.get("email") || "").trim().toLowerCase());
+  const slug = String(form.get("race") || "");
+  const typed = String(form.get("name") || "").replace(/[<>"]/g, "").trim().slice(0, 60);
+  const idp = String(form.get("idp") || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 40);
+  const back = new Request(`${env.SITE_URL}/start-time?race=${encodeURIComponent(slug)}&name=${encodeURIComponent(typed)}`, { headers: req.headers });
+  const ev = startFinderRaces(await listDirectoryEvents(env)).find((e) => e.slug === slug);
+  if (!ev || typed.length < 2 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return handleStartFinderPage(back, env, "Please pick a race, type a name and enter a valid email.");
+  await ensureStartAlerts(env);
+  const today = await env.DB.prepare("SELECT COUNT(*) AS n, SUM(email = ?1) AS mine FROM start_alerts WHERE created_at >= datetime('now', '-1 day')").bind(email).first<any>();
+  if (Number(today?.n) >= 500 || Number(today?.mine) >= 10) return handleStartFinderPage(back, env, "That's a lot of alerts for one day. Please try again tomorrow.");
+  const raceName = shortRaceName(ev.title).name || ev.title;
+  let row: StartRow | undefined;
+  let listOut = false;
+  try {
+    listOut = !!startGroupFor(ev, await startListGroups(env));
+  } catch {}
+  if (idp) {
+    try {
+      const group = startGroupFor(ev, await startListGroups(env));
+      row = group ? (await searchStartList(group, typed)).find((r) => r.idp === idp) : undefined;
+    } catch (e) {
+      console.error("start alert lookup failed:", e);
+    }
+  }
+  const dup = await env.DB.prepare("SELECT id FROM start_alerts WHERE email = ? AND race_slug = ? AND lower(query_name) = lower(?) AND COALESCE(idp, '') = ? AND status != 'stopped'").bind(email, slug, typed, row ? idp : "").first<any>();
+  if (dup) return handleStartFinderPage(back, env, "You already have this alert. Check your inbox.");
+  const a = {
+    token: randomToken(),
+    email,
+    race_slug: slug,
+    race_name: raceName,
+    query_name: typed,
+    athlete: row?.name || null,
+    detail: row ? startRowLine(row) : null,
+    idp: row ? idp : null,
+    race_day: row ? raceDayDate(ev, row.day) || null : null,
+    race_end: ev.event_end_date && ev.event_end_date > ev.event_date! ? ev.event_end_date : ev.event_date,
+    status: row ? "found" : "waiting",
+  };
+  await env.DB.prepare("INSERT INTO start_alerts (token, email, race_slug, race_name, query_name, athlete, detail, idp, race_day, race_end, status, found_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .bind(a.token, a.email, a.race_slug, a.race_name, a.query_name, a.athlete, a.detail, a.idp, a.race_day, a.race_end, a.status, row ? new Date().toISOString() : null)
+    .run();
+  try {
+    await sendStartEmail(env, a, row ? "found" : listOut ? "missing" : "waiting", row ? [a.detail!] : []);
+  } catch (e) {
+    console.error("start alert email failed:", e);
+  }
+  return handleStartFinderPage(back, env, row ? `Done. We emailed ${escapeHtml(row.name)}'s start time to ${escapeHtml(email)}, and you get a reminder the day before.` : `Done. We email ${escapeHtml(email)} the moment "${escapeHtml(typed)}" has a start time at ${escapeHtml(raceName)}.`);
+}
+
+async function handleStartStop(req: Request, env: Env): Promise<Response> {
+  const token = new URL(req.url).searchParams.get("token") || "";
+  await ensureStartAlerts(env);
+  if (token) await env.DB.prepare("UPDATE start_alerts SET status = 'stopped' WHERE token = ?").bind(token).run();
+  return handleStartFinderPage(new Request(`${env.SITE_URL}/start-time`, { headers: req.headers }), env, "Stopped. You won't get more emails for that start time.");
+}
+
+/** Timed job: send start times that have been published since someone asked, the day-before
+ * reminders, and delete everything two days after its race. At most once every 30 minutes. */
+async function runStartAlerts(env: Env, force = false): Promise<string> {
+  await ensureStartAlerts(env);
+  if (!force) {
+    const last = await env.DB.prepare("SELECT value FROM kv_meta WHERE key = 'startlist:alerts_run' AND value >= datetime('now', '-30 minutes')").first<any>();
+    if (last) return "skipped";
+  }
+  await env.DB.prepare("INSERT OR REPLACE INTO kv_meta (key, value) VALUES ('startlist:alerts_run', datetime('now'))").run();
+  const today = todayIso();
+  await env.DB.prepare("DELETE FROM start_alerts WHERE race_end < date('now', '-2 days')").run();
+  let found = 0;
+  let reminded = 0;
+  const { results: waiting } = await env.DB.prepare("SELECT * FROM start_alerts WHERE status = 'waiting' AND race_end >= ? ORDER BY race_slug LIMIT 60").bind(today).all<any>();
+  if (waiting?.length) {
+    const all = await listDirectoryEvents(env);
+    const groups = await startListFields().then((f) => f.groups);
+    const cache = new Map<string, StartRow[]>();
+    for (const a of waiting) {
+      const ev = all.find((e) => e.slug === a.race_slug);
+      const group = ev ? startGroupFor(ev, groups) : "";
+      if (!ev || !group) continue;
+      const key = `${group}|${String(a.query_name).toLowerCase()}`;
+      if (!cache.has(key)) cache.set(key, await searchStartList(group, a.query_name).catch(() => []));
+      const rows = cache.get(key)!;
+      if (!rows.length) continue;
+      const one = rows.length === 1 ? rows[0] : null;
+      const upd = { ...a, athlete: one?.name || null, detail: one ? startRowLine(one) : null, idp: one?.idp || null, race_day: one ? raceDayDate(ev, one.day) || null : null };
+      await sendStartEmail(env, upd, "found", rows.slice(0, 6).map(startRowLine));
+      await env.DB.prepare("UPDATE start_alerts SET status = 'found', athlete = ?, detail = ?, idp = ?, race_day = ?, found_at = datetime('now') WHERE id = ?").bind(upd.athlete, upd.detail, upd.idp, upd.race_day, a.id).run();
+      found++;
+    }
+  }
+  // Day-before reminder, from noon UTC, only when the start time was known before that day.
+  if (new Date().getUTCHours() >= 12) {
+    const tomorrow = new Date(Date.now() + 86400_000).toISOString().slice(0, 10);
+    const { results: due } = await env.DB.prepare("SELECT * FROM start_alerts WHERE status = 'found' AND race_day = ? AND reminded_at IS NULL AND detail IS NOT NULL AND substr(found_at, 1, 10) < ? LIMIT 100").bind(tomorrow, today).all<any>();
+    for (const a of due || []) {
+      await sendStartEmail(env, a, "reminder", [a.detail]);
+      await env.DB.prepare("UPDATE start_alerts SET reminded_at = datetime('now') WHERE id = ?").bind(a.id).run();
+      reminded++;
+    }
+  }
+  return `found ${found}, reminded ${reminded}`;
+}
+
 async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Response> {
   const subscriber = await getSessionSubscriber(req, env);
   const counts = subscriber ? await getWatchCounts(subscriber.id, env) : { tickets: 0, races: 0 };
@@ -9459,7 +9821,7 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
       </tbody></table></div>
       <p class="hint">From the official HYROX FAQ pages for the UK and the US, read on 14 December 2026. The event page of your race on hyrox.com has the last word.</p>
     </div>
-    ${ARTICLE_CTA_SLIM}
+    <div class="card" style="padding:14px 20px;display:flex;align-items:center;justify-content:space-between;gap:10px 18px;flex-wrap:wrap"><span style="flex:1 1 260px"><b>When does your friend start?</b> Type the name and get the start time by email. No app.</span><a href="/start-time"><button type="button" style="margin:0;padding:8px 16px;font-size:0.9rem;width:auto">Find a start time</button></a></div>
     ${
       soon.length
         ? `<div class="card"><h2>Start times coming up</h2>
@@ -10017,6 +10379,7 @@ async function handleSitemap(env: Env): Promise<Response> {
     ...GUIDE_SLUGS.map((s) => ({ loc: `${env.SITE_URL}/guides/${s}`, changefreq: "weekly", priority: "0.7" })),
     ...Object.values(LOCAL_SPECTATOR_PATHS).map((p) => ({ loc: `${env.SITE_URL}${p}`, changefreq: "weekly", priority: "0.7" })),
     { loc: `${env.SITE_URL}/hyrox-schedule`, changefreq: "daily", priority: "0.8" },
+    { loc: `${env.SITE_URL}/start-time`, changefreq: "daily", priority: "0.8" },
     { loc: `${env.SITE_URL}/hyrox-${focusYear()}`, changefreq: "daily", priority: "0.8" },
     { loc: `${env.SITE_URL}/tickets-back`, changefreq: "daily", priority: "0.7" },
     { loc: `${env.SITE_URL}/about`, changefreq: "monthly", priority: "0.5" },
@@ -11947,6 +12310,7 @@ async function runFrequentChecks(env: Env): Promise<void> {
     sendNudgeEmails(env),
     sendCrowdEmails(env),
     runInstagramPlan(env),
+    runStartAlerts(env),
     submitIndexNow(env),
     runSeoChecks(env),
   ]);
@@ -12096,6 +12460,10 @@ const worker = {
       if ((url.pathname === "/hyrox" || url.pathname === "/hyrox/") && req.method === "GET") return Response.redirect(`${env.SITE_URL}/`, 301);
       const yearPage = url.pathname.match(/^\/hyrox-(20\d\d)\/?$/);
       if (yearPage && req.method === "GET") return Number(yearPage[1]) === focusYear() ? await handleYearPage(req, env, focusYear()) : Response.redirect(`${env.SITE_URL}/hyrox-schedule`, 302);
+      if (url.pathname === "/start-time" && req.method === "GET") return await handleStartFinderPage(req, env);
+      if (url.pathname === "/start-time/alert" && req.method === "POST") return await handleStartAlert(req, env);
+      if (url.pathname === "/start-time/stop" && req.method === "GET") return await handleStartStop(req, env);
+      if (url.pathname === "/start-time/run" && req.method === "GET" && env.EMAIL_DRY_RUN === "1") return new Response(await runStartAlerts(env, true));
       if (url.pathname === "/hyrox-schedule" && req.method === "GET") return await handleSchedulePage(req, env);
       if ((url.pathname === "/schedule" || url.pathname === "/hyrox-schedule/" || url.pathname === "/hyrox-calendar") && req.method === "GET") return Response.redirect(`${env.SITE_URL}/hyrox-schedule`, 301);
       if (url.pathname === "/about" && req.method === "GET") return await handleAboutPage(req, env);
