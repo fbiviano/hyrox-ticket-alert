@@ -9145,7 +9145,7 @@ function homeSeo(env: Env): PageSeo {
 // this site") and evergreen guides for the questions athletes search for. The sale-dates and
 // ticket-types guides fill themselves from the directory data.
 // ---------------------------------------------------------------------------
-const GUIDE_SLUGS = ["sold-out-hyrox-tickets", "hyrox-ticket-sale-dates", "hyrox-ticket-types", "hyrox-ticket-prices", "hyrox-start-times", "hyrox-registration", "hyrox-early-access", "hyrox-spectator-tickets"] as const;
+const GUIDE_SLUGS = ["sold-out-hyrox-tickets", "hyrox-ticket-sale-dates", "hyrox-ticket-types", "hyrox-ticket-prices", "hyrox-start-times", "hyrox-start-list", "hyrox-live-tracking", "hyrox-registration", "hyrox-early-access", "hyrox-spectator-tickets"] as const;
 
 function articleSeo(env: Env, path: string, title: string, description: string, faq: [string, string][] = []): PageSeo {
   return {
@@ -9995,6 +9995,95 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
     return page(`${title} | RoxRaceAlerts`, `${nav}${body}`, {}, false, articleSeo(env, `/guides/${slug}`, title, description, faq));
   }
 
+  if (slug === "hyrox-start-list" || slug === "hyrox-live-tracking") {
+    // 2026-12-14: "hyrox start list" 1,900 searches a month in the UK, "hyrox tracker" and "hyrox
+    // tracking" 1,300 each. Both pages lead to the start time finder. Start list facts: the official
+    // HYROX FAQ (UK/US) and the start list on results.hyrox.com as read on 14 Dec 2026. App facts:
+    // only what each app's own page says; none was installed or tested.
+    const title = GUIDE_TITLES[slug];
+    const day = (iso: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "long" }).format(new Date(`${iso}T00:00:00Z`));
+    const minus = (iso: string, days: number) => new Date(Date.parse(`${iso}T00:00:00Z`) - days * 86400_000).toISOString().slice(0, 10);
+    const today = todayIso();
+    let groups: string[] = [];
+    try {
+      groups = await startListGroups(env);
+    } catch {}
+    const soon = races.filter((e) => e.event_date && !/youngstars/i.test(e.title) && minus(e.event_date, 28) <= today).slice(0, 14);
+    const listHtml = soon.length
+      ? `<div class="card"><h2>${slug === "hyrox-start-list" ? "HYROX start lists: out now and coming up" : "Races you can follow next"}</h2>
+      <p class="hint">Races in the next four weeks. A start list is due about 3 days before the first race day.</p>
+      <ul class="status-list">${soon
+        .map((e) => {
+          const out = !!startGroupFor(e, groups);
+          return `<li><span><a href="/start-time?race=${encodeURIComponent(e.slug || "")}">HYROX ${escapeHtml(shortRaceName(e.title).city)}</a><br><span class="hint">Starts ${escapeHtml(day(e.event_date!))}</span></span><span class="event-badge ${out ? "on" : "soon"}" style="align-self:center">${out ? "Start list out" : `Due about ${escapeHtml(day(minus(e.event_date!, 3)))}`}</span></li>`;
+        })
+        .join("")}</ul></div>`
+      : "";
+    const finder = `<div class="card"><h2>${slug === "hyrox-start-list" ? "Search the start list by name" : "Set a start alert for your friend"}</h2>
+      <form method="get" action="/start-time" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+        <select name="race" required style="flex:1 1 200px;margin:0">${startFinderRaces(races).map((e) => `<option value="${escapeHtml(e.slug || "")}">${escapeHtml(`${shortRaceName(e.title).name || e.title} · ${day(e.event_date!)}`)}</option>`).join("")}</select>
+        <input type="text" name="name" required minlength="2" maxlength="60" placeholder="First and last name" style="flex:1 1 200px;margin:0">
+        <button type="submit" style="margin:0;width:auto">Find</button>
+      </form>
+      <p class="consent">Free, no app. We email you the start time, then remind you the day before, 1 hour before and when they start. Watching more than one friend? Add them all.</p></div>`;
+    if (slug === "hyrox-start-list") {
+      const description = "Where to find the HYROX start list, when it is published (about 3 days before the race), what it shows and how to search a name. Plus which start lists are out now.";
+      const faq: [string, string][] = [
+        ["Where is the HYROX start list?", "On the official event page of the race on hyrox.com, under \"Start List\". It opens the official results site, results.hyrox.com, where you pick the race, the division and the day."],
+        ["When is the HYROX start list published?", "About 3 days before the event, according to the official HYROX FAQ. Wave times per division are announced about two weeks before."],
+        ["What does the HYROX start list show?", "For each athlete: name, nation, bib number, age group, race day and start wave with its time, for example \"16:10 HYROX WOMEN\"."],
+        ["How do I search a name on the HYROX start list?", "On the official site you search one division and day at a time, by last name. Our start time finder searches every division and day of a race at once and also finds names with a small spelling mistake."],
+        ["Why is someone not on the HYROX start list?", "Athlete tickets must be personalised at least two weeks before the event to be given a start time, according to the official HYROX FAQ. Check the spelling and the other race days too."],
+        ["Can the start time on the start list change?", "Yes. It is the planned start. HYROX can change it and a race day can run late, so check the official start list again on the day."],
+      ];
+      const body = `<div class="hero"><h1>${escapeHtml(title)}</h1><p class="hero-sub">The start list shows who starts when. It comes out about 3 days before the race. Here is where to find it and how to look someone up.</p></div>
+      ${finder}
+      <div class="card">
+        <h2>How to find someone on the official start list</h2>
+        <ol><li>Open the event page of the race on hyrox.com and click <b>Start List</b>.</li>
+        <li>Choose the race, then the division and day (for example "HYROX - Thursday").</li>
+        <li>Type the last name and search.</li>
+        <li>Read the day and the start wave time. Repeat for other days or divisions if the name is not there.</li></ol>
+        <p class="hint">As the official start list on results.hyrox.com worked on 14 December 2026.</p>
+      </div>
+      ${listHtml}
+      <div class="card faq"><h2>Questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
+      ${ARTICLE_CTA}${otherGuides(slug)}`;
+      return page(`${title} | RoxRaceAlerts`, `${nav}${body}`, {}, false, articleSeo(env, `/guides/${slug}`, title, description, faq));
+    }
+    const description = "How to follow a friend at HYROX: find their start time, when to be at the venue, where results appear, and the apps that offer live tracking. No app needed for the start time.";
+    const faq: [string, string][] = [
+      ["How can I track someone at HYROX?", "First get their start time from the official start list, out about 3 days before the race. On race day, results appear on the official results site, results.hyrox.com. Live tracking during the race is offered by apps."],
+      ["Is there an official HYROX tracking app?", "HYROX has an official app, \"HYROX Races\", whose description lists live tracking and start lists for selected races. We have not tested it."],
+      ["Can I follow a HYROX athlete without an app?", "Yes for the start time and the result: both are on the official results site in a browser. Our start time finder emails you the start time, then reminds you the day before, 1 hour before and when they start."],
+      ["When does my friend start at HYROX?", "Individual start times are published about 3 days before the event. Type the name in our start time finder; if the list is not out yet, we email you when it is. You can add more than one friend."],
+      ["When should I be at the venue to watch?", "Athletes are asked to arrive 90 minutes before their start, according to the official HYROX FAQ. As a spectator, be inside before the start time; a race takes about 1.5 hours on average."],
+      ["Do I need a ticket to watch?", "Yes, spectators need a spectator ticket for the race day. See our spectator tickets guide for prices and what sells out."],
+    ];
+    const body = `<div class="hero"><h1>${escapeHtml(title)}</h1><p class="hero-sub">Three steps: get the start time, be there on time, follow the result. Only live tracking during the race needs an app.</p></div>
+    <div class="card">
+      <h2>How to follow a friend at HYROX</h2>
+      <div class="price-wrap"><table class="price-table" style="white-space:normal"><thead><tr><th>When</th><th>What to do</th></tr></thead><tbody>
+        <tr><td><b>About 3 days before</b></td><td style="white-space:normal">The start list is out. Look up the name to get the day and start time.</td></tr>
+        <tr><td><b>Race day</b></td><td style="white-space:normal">Be inside before the start time. The race takes about 1.5 hours on average.</td></tr>
+        <tr><td><b>During the race</b></td><td style="white-space:normal">Live tracking is offered by apps (below).</td></tr>
+        <tr><td><b>After the finish</b></td><td style="white-space:normal">The result is on the official results site, results.hyrox.com.</td></tr>
+      </tbody></table></div>
+    </div>
+    ${finder}
+    <div class="card">
+      <h2>Apps with HYROX live tracking</h2>
+      <ul><li><b>HYROX Races</b> (official): live tracking and start lists for selected races.</li>
+      <li><b>RoxFit</b>: follow an athlete by name, with notifications at start and finish.</li>
+      <li><b>HYRESULT</b>: follow athletes live and compare results.</li></ul>
+      <p class="hint">From each app's own description, read on 14 December 2026. We have not tested them and are not connected to them.</p>
+    </div>
+    ${listHtml}
+    <div class="card faq"><h2>Questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
+    ${ARTICLE_CTA}${otherGuides(slug)}`;
+    return page(`${title} | RoxRaceAlerts`, `${nav}${body}`, {}, false, articleSeo(env, `/guides/${slug}`, title, description, faq));
+  }
+
   if (slug === "hyrox-start-times") {
     // 2026-12-14: "hyrox start times" is searched about 1,000 times a month in the US and 1,300 in the
     // UK, and "hyrox melbourne delay" was the top new search of race week (90 shown, no page to answer).
@@ -10027,7 +10116,7 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
       </tbody></table></div>
       <p class="hint">From the official HYROX FAQ pages for the UK and the US, read on 14 December 2026. The event page of your race on hyrox.com has the last word.</p>
     </div>
-    ${ARTICLE_CTA_SLIM}
+    <div class="card" style="padding:14px 20px;display:flex;align-items:center;justify-content:space-between;gap:10px 18px;flex-wrap:wrap"><span style="flex:1 1 260px"><b>Don't miss your friend's start.</b> Type their name and we email you their start time, 1 hour before and when they start. No app.</span><a href="/start-time"><button type="button" style="margin:0;padding:8px 16px;font-size:0.9rem;width:auto">Set a start alert</button></a></div>
     ${
       soon.length
         ? `<div class="card"><h2>Start times coming up</h2>
@@ -10263,6 +10352,8 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
 
 const GUIDE_TITLES: Record<(typeof GUIDE_SLUGS)[number], string> = {
   "sold-out-hyrox-tickets": "How to get HYROX tickets after they sell out: waitlist, resale & alerts",
+  "hyrox-start-list": "HYROX start list: where to find it, when it comes out & how to search a name",
+  "hyrox-live-tracking": "HYROX live tracking: how to follow a friend on race day",
   "hyrox-ticket-sale-dates": `HYROX ticket release dates 20${SEASON_LABEL}: when do tickets go on sale?`,
   "hyrox-ticket-types": "HYROX ticket types explained: Open, Pro, Doubles, Relay",
   // 2026-12-14: no page answered the price searches ("hyrox cost" 1,300/month US, "how much does hyrox
