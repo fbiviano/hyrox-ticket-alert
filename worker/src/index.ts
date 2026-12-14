@@ -9189,26 +9189,30 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
           ["Where do these HYROX prices come from?", "From the official HYROX ticket shop of each race. RoxRaceAlerts reads those shops around the clock to send ticket alerts, and this page shows the prices it saw there. Nothing is estimated. HYROX can change a price at any time, so the shop has the last word."],
         ]
       : [["How much does HYROX cost?", "The price is set per race and ticket type and shown in the official HYROX shop. Doubles is priced per athlete and Relay per team member."]];
-    const cell = (p: PriceSnapshot, cat: PriceCat) => (p.prices[cat] ? escapeHtml(fmtPriceRange(p.currency, p.prices[cat]!)) : "-");
+    // Tables use the short form ("$195–$205"); sentences keep "to".
+    const shortRange = (cur: string, r: [number, number]) => (r[0] === r[1] ? fmtPrice(cur, r[0]) : `${fmtPrice(cur, r[0])}–${fmtPrice(cur, r[1])}`);
+    const cell = (p: PriceSnapshot, cat: PriceCat) => (p.prices[cat] ? escapeHtml(shortRange(p.currency, p.prices[cat]!)) : "-");
     const body = `<div class="hero"><h1>${escapeHtml(title)}</h1><p class="hero-sub">Real prices from the official HYROX ticket shops, read automatically. No estimates.</p></div>
     ${
       has
         ? `<div class="card">
       <h2>How much does HYROX cost?</h2>
-      <ul>${live
+      <div class="price-wrap"><table class="price-table"><thead><tr><th>Where</th><th>Singles</th><th>Doubles</th><th>Relay</th><th>Spectator</th></tr></thead><tbody>${live
         .map((g) => {
-          const part = (cat: PriceCat, text: string) => {
+          const c = (cat: PriceCat) => {
             const r = span(g.list, cat);
-            return r ? `${text} ${escapeHtml(fmtPriceRange(g.cur, r))}` : "";
+            return r ? escapeHtml(shortRange(g.cur, r)) : "-";
           };
-          return `<li><b>In ${g.label}</b> (${g.list.length} race${g.list.length === 1 ? "" : "s"}): ${[part("singles", "Singles"), part("doubles", "Doubles"), part("relay", "Relay"), part("spectator", "spectator")].filter(Boolean).join(", ")}.</li>`;
+          return `<tr><td><b>${g.label.replace(/^the /, "")}</b><br><small>${g.list.length} race${g.list.length === 1 ? "" : "s"}</small></td><td>${c("singles")}</td><td>${c("doubles")}</td><td>${c("relay")}</td><td>${c("spectator")}</td></tr>`;
         })
-        .join("")}</ul>
-      <p><b>Doubles is priced per athlete</b> (both partners buy a ticket) and <b>Relay per team member</b> (four tickets for a team). ${escapeHtml(feeSentence)}</p>
-      <p class="hint">Last checked ${escapeHtml(checked)}. The price is set per race; other countries are in the list below in their own currency.</p>
+        .join("")}</tbody></table></div>
+      <ul><li><b>Doubles:</b> price per athlete. Both partners buy a ticket.</li>
+      <li><b>Relay:</b> price per team member. Four tickets for a team.</li>
+      ${withFee.length ? `<li><b>Service fee:</b> ${feeLabel(commonFee)} on top at checkout, at ${withFee.length} of ${rows.length} races.</li>` : ""}</ul>
+      <p class="hint">Last checked ${escapeHtml(checked)}. Other countries are in the list below.</p>
     </div>
     <div class="card"><h2>HYROX ticket prices by race</h2>
-      <p class="hint">Races on sale now, soonest first. Doubles per athlete, Relay per team member, spectator per day. Open a race to see what is sold out and set a free alert.</p>
+      <p class="hint">On sale now, soonest first. Tap a race to see what is sold out.</p>
       <div class="price-wrap"><table class="price-table"><thead><tr><th>Race</th><th>Singles</th><th>Doubles</th><th>Relay</th><th>Spectator</th></tr></thead><tbody>${rows
         .map(({ e, p }) => {
           const proDiff = p.prices.pro && p.prices.singles && (p.prices.pro[0] !== p.prices.singles[0] || p.prices.pro[1] !== p.prices.singles[1]);
