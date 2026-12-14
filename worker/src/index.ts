@@ -7917,6 +7917,7 @@ async function handleYearPage(req: Request, env: Env, year: number): Promise<Res
       <p class="hint"><a href="/hyrox-schedule">Full season schedule, including races already held</a></p>
     </div>
     ${confirmedHtml}
+    ${ARTICLE_CTA_SLIM}
     ${waitingHtml}
     <div class="card faq"><h2>HYROX ${year}: questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
     ${ARTICLE_CTA}
@@ -9166,9 +9167,9 @@ function articleSeo(env: Env, path: string, title: string, description: string, 
 
 const ARTICLE_CTA = `<div class="card"><h2>Never miss a HYROX ticket again</h2><p>Free alerts the second a race goes on sale or a sold-out ticket comes back, for every HYROX race worldwide. Email, Telegram, and WhatsApp with Priority.</p><p><a href="/"><button type="button">Set a free alert</button></a></p></div>`;
 
-// One quiet line for the middle of a page (2026-12-14, his feedback: the full box between sections
-// is "disturbing" and "super invading"). The full box stays at the bottom only.
-const ARTICLE_CTA_SLIM = `<p class="hint" style="margin:4px 4px 18px">Want a ticket? <a href="/">Set a free alert</a> and we tell you the moment a race goes on sale or a sold-out ticket comes back.</p>`;
+// Compact one-row box for the middle of a page (2026-12-14, his feedback: the full box between
+// sections is "super invading", a plain text line is "inexistent"). The full box stays at the bottom.
+const ARTICLE_CTA_SLIM = `<div class="card" style="padding:14px 20px;display:flex;align-items:center;justify-content:space-between;gap:10px 18px;flex-wrap:wrap"><span style="flex:1 1 260px"><b>Never miss a HYROX ticket.</b> Free alert when a race goes on sale or a sold-out ticket comes back.</span><a href="/"><button type="button" style="margin:0;padding:8px 16px;font-size:0.9rem;width:auto">Set a free alert</button></a></div>`;
 
 async function handleAboutPage(req: Request, env: Env): Promise<Response> {
   const subscriber = await getSessionSubscriber(req, env);
