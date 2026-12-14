@@ -9660,8 +9660,8 @@ function startPromoContent(env: Env, s: any, p: { slug: string; city: string; da
   const p3 = "Watching more than one friend? Add them all.";
   return {
     subject: `Don't miss your friend's start at HYROX ${p.city}`,
-    html: `<p>${escapeHtml(p1)}</p><p>${escapeHtml(p2)}</p><p>${escapeHtml(p3)}</p><p><a href="${link}" style="display:inline-block;background:#111;color:#fff;font-weight:bold;padding:10px 16px;border-radius:8px;text-decoration:none">Set a start alert</a></p><p>Free, no app.</p><p>Francesco<br>RoxRaceAlerts</p><p><small><a href="${unsub}">Unsubscribe</a></small></p>`,
-    text: `${p1}\n\n${p2}\n\n${p3}\n\nSet a start alert: ${link}\n\nFree, no app.\n\nFrancesco\nRoxRaceAlerts\n\nUnsubscribe: ${unsub}`,
+    html: `<p>Hi,</p><p>${escapeHtml(p1)}</p><p>${escapeHtml(p2)}</p><p>${escapeHtml(p3)}</p><p><a href="${link}" style="display:inline-block;background:#111;color:#fff;font-weight:bold;padding:10px 16px;border-radius:8px;text-decoration:none">Set a start alert</a></p><p>Free, no app.</p><p>Francesco<br>RoxRaceAlerts</p><p><small><a href="${unsub}">Unsubscribe</a></small></p>`,
+    text: `Hi,\n\n${p1}\n\n${p2}\n\n${p3}\n\nSet a start alert: ${link}\n\nFree, no app.\n\nFrancesco\nRoxRaceAlerts\n\nUnsubscribe: ${unsub}`,
   };
 }
 async function sendStartPromoEmails(env: Env): Promise<string> {
