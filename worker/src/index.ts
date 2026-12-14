@@ -1,4 +1,4 @@
-import { resolveEvent, getEventData, ticketStatus, isFetchableUrl, HEADERS, FetchBlocked } from "./resolve";
+import { resolveEvent, getEventData, ticketStatus, isFetchableUrl, HEADERS, FetchBlocked, type ResolvedEvent } from "./resolve";
 import { renderCardJpeg, renderSlideJpeg, type CardInput, type Slide } from "./igcard";
 import PostalMime from "postal-mime";
 import qrcode from "qrcode-generator";
@@ -645,6 +645,10 @@ details.browse[open] .browse-toggle .chev{transform:rotate(90deg)}
 .status-list{list-style:none;padding:0;margin:0}
 .status-list li{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid #eee;font-size:0.95rem}
 .status-list li:last-child{border-bottom:0}
+.price-wrap{overflow-x:auto}
+.price-table{width:100%;border-collapse:collapse;font-size:0.92rem}
+.price-table th,.price-table td{text-align:left;padding:8px 14px 8px 0;border-bottom:1px solid #eee;white-space:nowrap}
+.price-table tr:last-child td{border-bottom:0}
 .trip-list{list-style:none;padding:0;margin:0 0 12px}
 .trip-list li{padding:10px 0;border-bottom:1px solid #eee;font-size:0.95rem}
 .trip-list li:last-child{border-bottom:0}
@@ -716,7 +720,7 @@ body.wide{max-width:980px}
 @media (max-width:1000px){.layout{flex-direction:column}.main-col,.sidebar{flex:1 1 auto;max-width:none;width:100%}}
 </style></head>
 <body${wide ? ' class="wide"' : ""}>${seo.ownH1 ? '<p class="brand">RoxRaceAlerts</p>' : "<h1>RoxRaceAlerts</h1>"}${body}
-<p><small>Independent HYROX ticket-availability alerts. Not affiliated with HYROX or vivenu. &middot; <a href="/about">About</a> &middot; <a href="/hyrox-schedule">Race schedule</a> &middot; <a href="/guides/sold-out-hyrox-tickets">Sold-out tickets</a> &middot; <a href="/guides/hyrox-ticket-sale-dates">Sale dates</a> &middot; <a href="/guides/hyrox-ticket-types">Ticket types</a> &middot; <a href="/guides/hyrox-spectator-tickets">Spectator tickets</a> &middot; <a href="/tickets-back">Tickets that came back</a> &middot; <a href="/supporters">For gyms</a> &middot; <a href="/feedback">Feedback</a> &middot; <a href="${TRUSTPILOT_REVIEW_URL}" target="_blank" rel="noopener">Review us on Trustpilot</a> &middot; <a href="/partners">Partner with us</a> &middot; <a href="/terms">Terms &amp; refunds</a> &middot; <a href="/privacy">Privacy</a> &middot; <a href="mailto:${SUPPORT_EMAIL}">Contact</a></small></p>
+<p><small>Independent HYROX ticket-availability alerts. Not affiliated with HYROX or vivenu. &middot; <a href="/about">About</a> &middot; <a href="/hyrox-schedule">Race schedule</a> &middot; <a href="/guides/sold-out-hyrox-tickets">Sold-out tickets</a> &middot; <a href="/guides/hyrox-ticket-sale-dates">Sale dates</a> &middot; <a href="/guides/hyrox-ticket-types">Ticket types</a> &middot; <a href="/guides/hyrox-ticket-prices">Ticket prices</a> &middot; <a href="/guides/hyrox-spectator-tickets">Spectator tickets</a> &middot; <a href="/tickets-back">Tickets that came back</a> &middot; <a href="/supporters">For gyms</a> &middot; <a href="/feedback">Feedback</a> &middot; <a href="${TRUSTPILOT_REVIEW_URL}" target="_blank" rel="noopener">Review us on Trustpilot</a> &middot; <a href="/partners">Partner with us</a> &middot; <a href="/terms">Terms &amp; refunds</a> &middot; <a href="/privacy">Privacy</a> &middot; <a href="mailto:${SUPPORT_EMAIL}">Contact</a></small></p>
 <style>.email-hint{font-size:0.9rem;color:#9a6700;margin:6px 0}.email-hint button,.email-hint button:hover{background:none;color:#0645ad;border:0;padding:0;margin:0;font-size:inherit;text-decoration:underline;cursor:pointer}</style>
 <script>
 // "Did you mean name@gmail.com?" under any email field that looks mistyped; one tap takes the fix.
@@ -5722,6 +5726,117 @@ async function handleNotify(req: Request, env: Env): Promise<Response> {
 type SpectatorSnapshot = { at: number; tickets: [string, string][] };
 const SPECTATOR_KEY = "spectator:";
 const SPECTATOR_FRESH_MS = 24 * 3600 * 1000;
+
+/** Ticket prices of one shop as the ticket check last read them from the official checkout page:
+ * lowest and highest listed price per kind of ticket, in the shop's own currency, and the service
+ * fee the shop adds at checkout (0.065 = 6.5%). kv_meta "prices:<shop address>". Nothing here is
+ * estimated: a kind of ticket the shop does not list has no entry. */
+type PriceCat = "singles" | "pro" | "doubles" | "relay" | "spectator";
+type PriceSnapshot = { at: number; event: string; currency: string; fee: number; prices: Partial<Record<PriceCat, [number, number]>> };
+const PRICE_KEY = "prices:";
+const PRICE_CATS: PriceCat[] = ["singles", "pro", "doubles", "relay", "spectator"];
+const PRICE_FRESH_MS = 7 * 24 * 3600 * 1000;
+
+/** Which kind of ticket a shop ticket name is, for the price pages. Charity entries, corporate relays,
+ * photo packages, the free child spectator ticket and anything unknown are left out. Checked against
+ * all 36 shops with watched tickets on 2026-12-14. */
+function priceCategory(ticketName: string): PriceCat | null {
+  const n = ticketName.toUpperCase();
+  if (/CHARITY|PHOTO|SPORTOGRAF|YOUNGSTARS|PARKING|MERCH|ADD-?ON|FLEX|VOUCHER|DONAT|CORPORATE|ELITE|PARTY/.test(n)) return null;
+  if (/SPECTATOR/.test(n)) return /CHILD|U12|FREE/.test(n) ? null : "spectator";
+  if (!/HYROX/.test(n)) return null;
+  if (/RELAY/.test(n)) return "relay";
+  if (/DOUBLES/.test(n)) return "doubles";
+  if (/\bPRO\b/.test(n)) return "pro";
+  if (/\b(MEN|WOMEN)\b/.test(n)) return "singles";
+  return null;
+}
+
+/** Prices from a shop's checkout data. Tickets on sale decide; a kind of ticket that is switched off
+ * everywhere (sold-out days are often switched off) falls back to its listed price. */
+function priceSnapshotOf(event: ResolvedEvent, eventName: string): Omit<PriceSnapshot, "at"> | null {
+  const e = event as any;
+  const currency = typeof e.currency === "string" ? e.currency.toUpperCase() : "";
+  if (!/^[A-Z]{3}$/.test(currency)) return null;
+  const on: Record<string, number[]> = {};
+  const off: Record<string, number[]> = {};
+  for (const t of event.tickets) {
+    const cat = priceCategory(String(t.name || ""));
+    const p = Number((t as any).price);
+    if (!cat || !(p > 0)) continue;
+    ((t.active ? on : off)[cat] ||= []).push(p);
+  }
+  const prices: PriceSnapshot["prices"] = {};
+  for (const cat of PRICE_CATS) {
+    // No fallback for spectator tickets: a switched-off spectator ticket is often one that was never
+    // released (Milan, Verona, checked 2026-11-25), so its listed price may be a placeholder.
+    const list = on[cat] || (cat === "spectator" ? undefined : off[cat]);
+    if (list?.length) prices[cat] = [Math.min(...list), Math.max(...list)];
+  }
+  if (!Object.keys(prices).length) return null;
+  let fee = 0;
+  for (const f of e.dynamicFees?.cart || []) {
+    if (!f?.enabled || f.included) continue;
+    for (const r of f.rules || []) if (!Number(r?.fix) && Number(r?.var) > fee && Number(r?.var) < 0.5) fee = Number(r.var);
+  }
+  return { event: eventName, currency, fee, prices };
+}
+
+function fmtPrice(currency: string, n: number): string {
+  const digits = n % 1 && n < 1000 ? 2 : 0;
+  try {
+    return new Intl.NumberFormat("en-US", { style: "currency", currency, minimumFractionDigits: digits, maximumFractionDigits: digits }).format(n);
+  } catch {
+    return `${Math.round(n)} ${currency}`;
+  }
+}
+function fmtPriceRange(currency: string, range: [number, number]): string {
+  return range[0] === range[1] ? fmtPrice(currency, range[0]) : `${fmtPrice(currency, range[0])} to ${fmtPrice(currency, range[1])}`;
+}
+function feeLabel(fee: number): string {
+  return `${Math.round(fee * 1000) / 10}%`;
+}
+
+/** Every price snapshot read in the last week, by its kv_meta key. */
+async function loadPriceSnapshots(env: Env): Promise<Map<string, PriceSnapshot>> {
+  const out = new Map<string, PriceSnapshot>();
+  const { results } = await env.DB.prepare("SELECT key, value FROM kv_meta WHERE substr(key, 1, 7) = 'prices:'")
+    .all<any>()
+    .catch(() => ({ results: [] as any[] }));
+  for (const r of results || []) {
+    try {
+      const snap: PriceSnapshot = JSON.parse(r.value);
+      if (snap && snap.prices && snap.currency && Date.now() - snap.at < PRICE_FRESH_MS) out.set(r.key, snap);
+    } catch {}
+  }
+  return out;
+}
+
+/** The price snapshot of one race: by its shop address, else by the city in the shop's event name. */
+function priceSnapshotFor(snaps: Map<string, PriceSnapshot>, ev: DirectoryEvent): PriceSnapshot | null {
+  const byShop = ev.shop_url ? snaps.get(PRICE_KEY + ev.shop_url.split("?")[0]) : undefined;
+  if (byShop) return byShop;
+  const slug = citySlug(ev.title);
+  let best: PriceSnapshot | null = null;
+  for (const s of snaps.values()) if (citySlug(s.event) === slug && (!best || s.at > best.at)) best = s;
+  return best;
+}
+
+/** One sentence with a race's real prices, for the race page answers. */
+function priceSentence(name: string, s: PriceSnapshot): string {
+  const p = s.prices;
+  const f = (c: PriceCat) => fmtPriceRange(s.currency, p[c]!);
+  const same = (a?: [number, number], b?: [number, number]) => !!a && !!b && a[0] === b[0] && a[1] === b[1];
+  const parts: string[] = [];
+  if (p.singles) parts.push(`${f("singles")} for Singles${p.pro ? (same(p.pro, p.singles) ? " (Open and Pro)" : `, ${f("pro")} for Pro`) : ""}`);
+  else if (p.pro) parts.push(`${f("pro")} for Pro`);
+  if (p.doubles) parts.push(`${f("doubles")} per athlete for Doubles`);
+  if (p.relay) parts.push(`${f("relay")} per team member for Relay`);
+  if (p.spectator) parts.push(`${f("spectator")} for a spectator ticket`);
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0];
+  const when = new Date(s.at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+  return `${name} tickets cost ${list}${s.fee ? `, plus a ${feeLabel(s.fee)} service fee at checkout` : ""}. Those are the prices listed in the official HYROX shop when we last checked (${when}).`;
+}
 const SPECTATOR_REWRITE_MS = 6 * 3600 * 1000;
 
 /** Cron Trigger entry point: re-check every community-requested ticket and
@@ -5752,6 +5867,15 @@ async function checkCommunityTickets(env: Env): Promise<void> {
     } catch {}
   }
   const snapshotDone = new Set<string>();
+  const priceSnaps = new Map<string, PriceSnapshot>();
+  const { results: priceRows } = await env.DB.prepare("SELECT key, value FROM kv_meta WHERE substr(key, 1, 7) = 'prices:'")
+    .all<any>()
+    .catch(() => ({ results: [] as any[] }));
+  for (const r of priceRows || []) {
+    try {
+      priceSnaps.set(r.key, JSON.parse(r.value));
+    } catch {}
+  }
   for (const row of results || []) {
     let event;
     try {
@@ -5783,6 +5907,16 @@ async function checkCommunityTickets(env: Env): Promise<void> {
           .bind(snapKey, JSON.stringify({ at: Date.now(), tickets }))
           .run()
           .catch((e) => console.error("spectator snapshot failed:", e));
+      }
+      // Prices of the same shop, for the price guide and the race pages (same write rhythm).
+      const priceKey = PRICE_KEY + String(row.shop_url).split("?")[0];
+      const price = priceSnapshotOf(event, row.event_name);
+      const prevPrice = priceSnaps.get(priceKey);
+      if (price && (!prevPrice || JSON.stringify({ ...prevPrice, at: 0 }) !== JSON.stringify({ at: 0, ...price }) || Date.now() - prevPrice.at > SPECTATOR_REWRITE_MS)) {
+        await env.DB.prepare("INSERT OR REPLACE INTO kv_meta (key, value) VALUES (?, ?)")
+          .bind(priceKey, JSON.stringify({ at: Date.now(), ...price }))
+          .run()
+          .catch((e) => console.error("price snapshot failed:", e));
       }
     }
     // Shops sometimes list the same ticket name twice (seen at Chicago: one copy sold out, one
@@ -8048,7 +8182,7 @@ function tripGuideFor(ev: DirectoryEvent): TripGuide | null {
 }
 
 type SpectatorState = "sold_out" | "partly" | "available" | null;
-type RaceTicketState = { tracked: Map<string, string>; spectatorAll: [string, string][]; spectatorSold: number; spectatorState: SpectatorState; spectatorSentence: string; spectatorTracked: [string, string][] };
+type RaceTicketState = { tracked: Map<string, string>; spectatorAll: [string, string][]; spectatorSold: number; spectatorState: SpectatorState; spectatorSentence: string; spectatorTracked: [string, string][]; prices: PriceSnapshot | null };
 
 /** What we know about a race's tickets: the watched ticket types with their last status, and the
  * shop's full spectator list. Shared by the race page and its spectator page. */
@@ -8071,6 +8205,16 @@ async function raceTicketState(env: Env, ev: DirectoryEvent, name: string, city:
   // the result said nothing about spectators). Without it the page lists the watched ones as before.
   // Found through this race's watched tickets: their shop address can be the /checkout/<id> form,
   // which the directory's shop address doesn't start with.
+  // Real prices from the shop (the price guide explains them); found the same way as the spectator list.
+  let prices: PriceSnapshot | null = null;
+  if (ev.on_sale) {
+    const all = await loadPriceSnapshots(env);
+    for (const t of trackedRows || []) {
+      const snap = t.shop_url ? all.get(PRICE_KEY + String(t.shop_url).split("?")[0]) : undefined;
+      if (snap && (!prices || snap.at > prices.at)) prices = snap;
+    }
+    prices = prices || priceSnapshotFor(all, ev);
+  }
   let spectatorAll: [string, string][] = [];
   const snapKeys = [...new Set((trackedRows || []).filter((t) => t.shop_url).map((t) => SPECTATOR_KEY + String(t.shop_url).split("?")[0]))].slice(0, 5);
   if (ev.on_sale && snapKeys.length) {
@@ -8111,7 +8255,7 @@ async function raceTicketState(env: Env, ev: DirectoryEvent, name: string, city:
           ? `Spectator tickets for ${name} are available right now.`
           : "";
   const spectatorTracked = spectatorAll.length ? spectatorAll : [...tracked].filter(([n]) => /spectator/i.test(n));
-  return { tracked, spectatorAll, spectatorSold, spectatorState, spectatorSentence, spectatorTracked };
+  return { tracked, spectatorAll, spectatorSold, spectatorState, spectatorSentence, spectatorTracked, prices };
 }
 
 /** The Free / Priority alert buttons of a race, shared by the race page and its spectator page. */
@@ -8194,7 +8338,7 @@ async function handleSpectatorPage(req: Request, env: Env, slug: string): Promis
       ? `${ev.venue_name}, ${ev.venue_address}`
       : ev.venue_address || ev.venue_name || "";
   const saleWhen = ev.presale_live_at ? formatInTimezone(ev.presale_live_at, ev.presale_timezone) : "";
-  const { spectatorAll, spectatorSold, spectatorState, spectatorSentence, spectatorTracked } = await raceTicketState(env, ev, name, city);
+  const { spectatorAll, spectatorSold, spectatorState, spectatorSentence, spectatorTracked, prices } = await raceTicketState(env, ev, name, city);
   const { cta: ctaBase, official } = await raceAlertCta(env, subscriber, ev, city);
   // This page is for spectators: while the spectator price test runs, the Priority card and button
   // show that price, the one the picker and checkout charge for spectator tickets (he saw "$3" here, 2026-12-09).
@@ -8261,7 +8405,9 @@ async function handleSpectatorPage(req: Request, env: Env, slug: string): Promis
     ],
     [
       `How much are HYROX ${city} spectator tickets?`,
-      `The price is set per race and shown in the official HYROX shop; a spectator ticket costs much less than an athlete ticket and is often free for young children. We don't list a price here because HYROX can change it.`,
+      prices?.prices.spectator
+        ? `A ${name} spectator ticket costs ${fmtPriceRange(prices.currency, prices.prices.spectator)} per day${prices.fee ? `, plus a ${feeLabel(prices.fee)} service fee at checkout` : ""}. That is the price listed in the official HYROX shop when we last checked (${new Date(prices.at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}). Children under 12 usually get in free with an adult.`
+        : `The price is set per race and shown in the official HYROX shop; a spectator ticket costs much less than an athlete ticket and is often free for young children.`,
     ],
     [
       `Can I buy HYROX ${city} spectator tickets at the door?`,
@@ -8395,7 +8541,7 @@ async function handleRacePage(req: Request, env: Env, slug: string): Promise<Res
         ? { badge: "Sale date announced", cls: "soon", short: "sale date announced", sentence: `${name} tickets go on sale ${saleWhen}.` }
         : { badge: "Not on sale yet", cls: "off", short: "not on sale yet", sentence: `${name} tickets are not on sale yet. HYROX usually announces the sale date a few weeks ahead.` };
 
-  const { tracked, spectatorAll, spectatorSold, spectatorState, spectatorSentence, spectatorTracked } = await raceTicketState(env, ev, name, city);
+  const { tracked, spectatorAll, spectatorSold, spectatorState, spectatorSentence, spectatorTracked, prices } = await raceTicketState(env, ev, name, city);
   const soldOut = [...tracked].filter(([, s]) => s === "sold_out").map(([n]) => n);
   const ticketsHtml = tracked.size
     ? `<div class="card"><h2>Ticket availability at ${escapeHtml(name)}</h2>
@@ -8463,7 +8609,9 @@ async function handleRacePage(req: Request, env: Env, slug: string): Promise<Res
     ],
     [
       `How much are HYROX ${city} tickets?`,
-      `Prices are set per race and ticket type on the official HYROX shop: Singles is the cheapest athlete ticket, Doubles and Relay are priced per team, and spectator tickets cost much less than an athlete ticket. At some races the price goes up as the event gets closer, so buying at release is the cheapest way in - a free alert tells you the moment the sale opens.`,
+      prices
+        ? `${priceSentence(name, prices)} Doubles and Relay are priced per person: every athlete in the team needs a ticket.`
+        : `Prices are set per race and ticket type on the official HYROX shop. Doubles is priced per athlete and Relay per team member, and spectator tickets cost much less than an athlete ticket. Our HYROX ticket prices guide lists the price of every race that is on sale.`,
     ],
     [
       `Are there HYROX ${city} spectator tickets?`,
@@ -8798,7 +8946,7 @@ function homeSeo(env: Env): PageSeo {
 // this site") and evergreen guides for the questions athletes search for. The sale-dates and
 // ticket-types guides fill themselves from the directory data.
 // ---------------------------------------------------------------------------
-const GUIDE_SLUGS = ["sold-out-hyrox-tickets", "hyrox-ticket-sale-dates", "hyrox-ticket-types", "hyrox-spectator-tickets"] as const;
+const GUIDE_SLUGS = ["sold-out-hyrox-tickets", "hyrox-ticket-sale-dates", "hyrox-ticket-types", "hyrox-ticket-prices", "hyrox-spectator-tickets"] as const;
 
 function articleSeo(env: Env, path: string, title: string, description: string, faq: [string, string][] = []): PageSeo {
   return {
@@ -8979,6 +9127,104 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
     return page(`${title} | RoxRaceAlerts`, `${nav}${body}`, {}, false, articleSeo(env, `/guides/${slug}`, title, description, faq));
   }
 
+  if (slug === "hyrox-ticket-prices") {
+    // 2026-12-14: every number on this page is read from the official shops by the ticket check
+    // (kv_meta "prices:"); nothing is estimated, and a race without a reading is simply not listed.
+    const title = GUIDE_TITLES[slug];
+    const snaps = await loadPriceSnapshots(env);
+    const rows: { e: DirectoryEvent; p: PriceSnapshot }[] = [];
+    for (const e of races) {
+      if (!e.on_sale || /youngstars/i.test(e.title)) continue;
+      const p = priceSnapshotFor(snaps, e);
+      if (p) rows.push({ e, p });
+    }
+    const span = (list: PriceSnapshot[], cat: PriceCat): [number, number] | null => {
+      const v = list.map((x) => x.prices[cat]).filter(Boolean) as [number, number][];
+      return v.length ? [Math.min(...v.map((x) => x[0])), Math.max(...v.map((x) => x[1]))] : null;
+    };
+    const groups = (
+      [
+        ["usa", "the USA", "USD"],
+        ["uk", "the UK", "GBP"],
+        ["canada", "Canada", "CAD"],
+        ["australia", "Australia", "AUD"],
+      ] as [string, string, string][]
+    ).map(([c, label, cur]) => ({ label, cur, list: rows.filter((r) => r.p.currency === cur && countryOfCity(citySlug(r.e.title)) === c).map((r) => r.p) }));
+    groups.push({ label: "euro countries", cur: "EUR", list: rows.filter((r) => r.p.currency === "EUR").map((r) => r.p) });
+    const live = groups.filter((g) => g.list.length);
+    const perGroup = (cat: PriceCat) =>
+      live
+        .map((g) => {
+          const r = span(g.list, cat);
+          return r ? `${fmtPriceRange(g.cur, r)} in ${g.label}` : "";
+        })
+        .filter(Boolean)
+        .join(", ");
+    const withFee = rows.filter((r) => r.p.fee > 0);
+    const feeCounts = new Map<number, number>();
+    for (const r of withFee) feeCounts.set(r.p.fee, (feeCounts.get(r.p.fee) || 0) + 1);
+    const commonFee = [...feeCounts].sort((a, b) => b[1] - a[1])[0]?.[0] || 0;
+    const feeSentence = withFee.length
+      ? `${withFee.length} of the ${rows.length} shops add a service fee at checkout (${feeLabel(commonFee)} at most of them). The prices here are the listed ticket prices, before that fee.`
+      : "";
+    const both = rows.filter((r) => r.p.prices.singles && r.p.prices.pro);
+    const proMore = both.filter((r) => r.p.prices.pro![0] > r.p.prices.singles![0]);
+    const dbl = rows.filter((r) => r.p.prices.singles && r.p.prices.doubles);
+    const dblLess = dbl.filter((r) => r.p.prices.doubles![1] < r.p.prices.singles![0]);
+    const checked = rows.length ? new Date(Math.max(...rows.map((r) => r.p.at))).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }) : "";
+    const has = rows.length > 0;
+    const description = has
+      ? `How much does HYROX cost? Real ticket prices for ${rows.length} races, read from the official shops: Singles ${perGroup("singles").split(", ").slice(0, 2).join(", ")}. Doubles, Relay and spectator prices per race, plus fees.`
+      : "How much does HYROX cost? Ticket prices per race for Singles, Doubles, Relay and spectators, read from the official HYROX shops.";
+    const faq: [string, string][] = has
+      ? [
+          ["How much does HYROX cost?", `A HYROX Singles ticket costs ${perGroup("singles")}. ${feeSentence} These are the prices listed in the official HYROX shops for the ${rows.length} races on sale that we read (last checked ${checked}); the price is set per race.`],
+          ["How much are HYROX Doubles tickets?", `Doubles is priced per athlete, and both partners need a ticket: the shop sells the second one as "Athlete 2". Per athlete a Doubles ticket costs ${perGroup("doubles")}.${dbl.length ? ` At ${dblLess.length} of ${dbl.length} races that is a little less per person than a Singles ticket.` : ""}`],
+          ["How much is a HYROX Relay ticket?", `Relay is priced per team member, and a team is four people, so four tickets: one Relay ticket and three "Team Member" tickets. Per person a Relay ticket costs ${perGroup("relay")}. It is the cheapest way to race.`],
+          ...(both.length
+            ? ([["Is HYROX Pro more expensive than Open?", proMore.length ? `At ${both.length - proMore.length} of ${both.length} races Pro costs the same as Open. It costs more at ${proMore.map((r) => `HYROX ${shortRaceName(r.e.title).city}`).join(", ")}.` : `No. At all ${both.length} races where we read both prices, a Pro ticket costs the same as an Open ticket.`]] as [string, string][])
+            : []),
+          ["How much are HYROX spectator tickets?", `A spectator ticket is sold per race day and costs ${perGroup("spectator")}. Children under 12 usually get in free with an adult.`],
+          ...(feeSentence ? ([["Are there extra fees on HYROX tickets?", `Yes, at most races. ${feeSentence} The fee is shown in the shop before you pay.`]] as [string, string][]) : []),
+          ["Where do these HYROX prices come from?", "From the official HYROX ticket shop of each race. RoxRaceAlerts reads those shops around the clock to send ticket alerts, and this page shows the prices it saw there. Nothing is estimated. HYROX can change a price at any time, so the shop has the last word."],
+        ]
+      : [["How much does HYROX cost?", "The price is set per race and ticket type and shown in the official HYROX shop. Doubles is priced per athlete and Relay per team member."]];
+    const cell = (p: PriceSnapshot, cat: PriceCat) => (p.prices[cat] ? escapeHtml(fmtPriceRange(p.currency, p.prices[cat]!)) : "-");
+    const body = `<div class="hero"><h1>${escapeHtml(title)}</h1><p class="hero-sub">Real prices from the official HYROX ticket shops, read automatically. No estimates.</p></div>
+    ${
+      has
+        ? `<div class="card">
+      <h2>How much does HYROX cost?</h2>
+      <ul>${live
+        .map((g) => {
+          const part = (cat: PriceCat, text: string) => {
+            const r = span(g.list, cat);
+            return r ? `${text} ${escapeHtml(fmtPriceRange(g.cur, r))}` : "";
+          };
+          return `<li><b>In ${g.label}</b> (${g.list.length} race${g.list.length === 1 ? "" : "s"}): ${[part("singles", "Singles"), part("doubles", "Doubles"), part("relay", "Relay"), part("spectator", "spectator")].filter(Boolean).join(", ")}.</li>`;
+        })
+        .join("")}</ul>
+      <p><b>Doubles is priced per athlete</b> (both partners buy a ticket) and <b>Relay per team member</b> (four tickets for a team). ${escapeHtml(feeSentence)}</p>
+      <p class="hint">Last checked ${escapeHtml(checked)}. The price is set per race; other countries are in the list below in their own currency.</p>
+    </div>
+    <div class="card"><h2>HYROX ticket prices by race</h2>
+      <p class="hint">Races on sale now, soonest first. Doubles per athlete, Relay per team member, spectator per day. Open a race to see what is sold out and set a free alert.</p>
+      <div class="price-wrap"><table class="price-table"><thead><tr><th>Race</th><th>Singles</th><th>Doubles</th><th>Relay</th><th>Spectator</th></tr></thead><tbody>${rows
+        .map(({ e, p }) => {
+          const proDiff = p.prices.pro && p.prices.singles && (p.prices.pro[0] !== p.prices.singles[0] || p.prices.pro[1] !== p.prices.singles[1]);
+          return `<tr><td>${raceLink(e)}<br><small>${escapeHtml(e.event_date || "")}</small></td><td>${p.prices.singles ? cell(p, "singles") : cell(p, "pro")}${proDiff ? `<br><small>Pro ${cell(p, "pro")}</small>` : ""}</td><td>${cell(p, "doubles")}</td><td>${cell(p, "relay")}</td><td>${cell(p, "spectator")}</td></tr>`;
+        })
+        .join("")}</tbody></table></div>
+    </div>`
+        : `<div class="card"><p>We are reading the prices from the official shops right now. Check back shortly, or open a race from the <a href="/hyrox-schedule">race schedule</a>.</p></div>`
+    }
+    <div class="card"><h2>Pay the listed price, not more</h2>
+      <p>Once a ticket type sells out, the only honest way in is a ticket that comes back in the official shop, at the listed price. Set a free alert on the ticket you want and we tell you the moment it is back. See <a href="/guides/sold-out-hyrox-tickets">how to get HYROX tickets after they sell out</a> and <a href="/guides/hyrox-ticket-types">what each ticket type is</a>.</p></div>
+    <div class="card faq"><h2>Questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
+    ${ARTICLE_CTA}${otherGuides(slug)}`;
+    return page(`${title} | RoxRaceAlerts`, `${nav}${body}`, {}, false, articleSeo(env, `/guides/${slug}`, title, description, faq));
+  }
+
   if (slug === "hyrox-spectator-tickets") {
     // 2026-11-02: spectator tickets were sold out at several races and families were paying for
     // alerts on them - nobody else writes for the people who come to watch. Italian and French versions:
@@ -9088,6 +9334,9 @@ const GUIDE_TITLES: Record<(typeof GUIDE_SLUGS)[number], string> = {
   "sold-out-hyrox-tickets": "How to get HYROX tickets after they sell out: waitlist, resale & alerts",
   "hyrox-ticket-sale-dates": `HYROX ticket release dates 20${SEASON_LABEL}: when do tickets go on sale?`,
   "hyrox-ticket-types": "HYROX ticket types explained: Open, Pro, Doubles, Relay",
+  // 2026-12-14: no page answered the price searches ("hyrox cost" 1,300/month US, "how much does hyrox
+  // cost" 1,000, "how much are hyrox tickets" 880, "hyrox ticket price" 480); we sat at place 21-45.
+  "hyrox-ticket-prices": `HYROX ticket prices 20${SEASON_LABEL}: how much does HYROX cost? Every race`,
   // 2026-11-10: "do you need one" -> "do they sell out": the page's most-shown search is "do hyrox
   // spectator tickets sell out" (place 7, no clicks). "HYROX spectator tickets" and "sold out" stay.
   // 2026-12-08 TEST 2: the title asked "do they sell out?" without answering; "do hyrox spectator
