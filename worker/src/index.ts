@@ -3116,6 +3116,7 @@ function handlePrivacyPage(env: Env): Response {
         <li>If you connect them: your Telegram chat ID and your WhatsApp number.</li>
         <li>If you buy Priority: what you bought. Payments are handled by Stripe; we never see your card details.</li>
         <li>Basic email delivery data (delivered, opened), so we can tell whether alerts arrive.</li>
+        <li>If you use the <a href="/start-time">start time finder</a> and ask for an email: your email address and the athlete name you typed. Start times come from the official public HYROX start list. We delete both two days after the race.</li>
       </ul>
       <h2>Who processes it for us</h2>
       <p>Cloudflare (hosting and database), Resend (email), Stripe (payments), Telegram and Meta/WhatsApp (only if you connect them). We don't sell or share your data with anyone else.</p>
@@ -9443,7 +9444,7 @@ async function handleStartFinderPage(req: Request, env: Env, notice = ""): Promi
     ${notice ? `<div class="card"><p><b>${notice}</b></p></div>` : ""}
     <div class="card">
       <form method="get" action="/start-time" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-        <select name="race" required style="flex:1 1 220px;margin:0">${races.length ? "" : `<option value="">No upcoming race</option>`}${races
+        <select name="race" required style="flex:1 1 220px;margin:0;min-width:0;max-width:100%">${races.length ? "" : `<option value="">No upcoming race</option>`}${races
           .map((e) => `<option value="${escapeHtml(e.slug || "")}"${e.slug === slug ? " selected" : ""}>${escapeHtml(`${shortRaceName(e.title).name || e.title} · ${day(e.event_date!)}${startGroupFor(e, groups) ? " · start list out" : ""}`)}</option>`)
           .join("")}</select>
         <input type="text" name="name" required minlength="2" maxlength="60" placeholder="First and last name" value="${escapeHtml(typed)}" style="flex:1 1 220px;margin:0">
