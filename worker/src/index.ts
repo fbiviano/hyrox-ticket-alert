@@ -9192,7 +9192,7 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
     // Tables use the short form ("$195–$205"); sentences keep "to".
     const shortRange = (cur: string, r: [number, number]) => (r[0] === r[1] ? fmtPrice(cur, r[0]) : `${fmtPrice(cur, r[0])}–${fmtPrice(cur, r[1])}`);
     const cell = (p: PriceSnapshot, cat: PriceCat) => (p.prices[cat] ? escapeHtml(shortRange(p.currency, p.prices[cat]!)) : "-");
-    const body = `<div class="hero"><h1>${escapeHtml(title)}</h1><p class="hero-sub">Real prices from the official HYROX ticket shops, read automatically. No estimates.</p></div>
+    const body = `<div class="hero"><h1>${escapeHtml(title)}</h1><p class="hero-sub">Today's prices from the official HYROX ticket shops, race by race.</p></div>
     ${
       has
         ? `<div class="card">
@@ -9211,6 +9211,7 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
       ${withFee.length ? `<li><b>Service fee:</b> ${feeLabel(commonFee)} on top at checkout, at ${withFee.length} of ${rows.length} races.</li>` : ""}</ul>
       <p class="hint">Last checked ${escapeHtml(checked)}. Other countries are in the list below.</p>
     </div>
+    ${ARTICLE_CTA}
     <div class="card"><h2>HYROX ticket prices by race</h2>
       <p class="hint">On sale now, soonest first. Tap a race to see what is sold out.</p>
       <div class="price-wrap"><table class="price-table"><thead><tr><th>Race</th><th>Singles</th><th>Doubles</th><th>Relay</th><th>Spectator</th></tr></thead><tbody>${rows
@@ -9225,7 +9226,7 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
     <div class="card"><h2>Pay the listed price, not more</h2>
       <p>Once a ticket type sells out, the only honest way in is a ticket that comes back in the official shop, at the listed price. Set a free alert on the ticket you want and we tell you the moment it is back. See <a href="/guides/sold-out-hyrox-tickets">how to get HYROX tickets after they sell out</a> and <a href="/guides/hyrox-ticket-types">what each ticket type is</a>.</p></div>
     <div class="card faq"><h2>Questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
-    ${ARTICLE_CTA}${otherGuides(slug)}`;
+    ${has ? "" : ARTICLE_CTA}${otherGuides(slug)}`;
     return page(`${title} | RoxRaceAlerts`, `${nav}${body}`, {}, false, articleSeo(env, `/guides/${slug}`, title, description, faq));
   }
 
