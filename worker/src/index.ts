@@ -7916,10 +7916,10 @@ async function handleYearPage(req: Request, env: Env, year: number): Promise<Res
       <p class="hero-sub">${confirmed.length} races confirmed for ${year}, ${onSale} on sale now${waiting.length ? `, ${waiting.length} cities without a new date` : ""}.</p>
       <p class="hint"><a href="/hyrox-schedule">Full season schedule, including races already held</a></p>
     </div>
-    ${ARTICLE_CTA}
     ${confirmedHtml}
     ${waitingHtml}
     <div class="card faq"><h2>HYROX ${year}: questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
+    ${ARTICLE_CTA}
     ${countryLinksHtml(racesByCountry(all, past), "", false)}`,
     {},
     false,
@@ -9166,6 +9166,10 @@ function articleSeo(env: Env, path: string, title: string, description: string, 
 
 const ARTICLE_CTA = `<div class="card"><h2>Never miss a HYROX ticket again</h2><p>Free alerts the second a race goes on sale or a sold-out ticket comes back, for every HYROX race worldwide. Email, Telegram, and WhatsApp with Priority.</p><p><a href="/"><button type="button">Set a free alert</button></a></p></div>`;
 
+// One quiet line for the middle of a page (2026-12-14, his feedback: the full box between sections
+// is "disturbing" and "super invading"). The full box stays at the bottom only.
+const ARTICLE_CTA_SLIM = `<p class="hint" style="margin:4px 4px 18px">Want a ticket? <a href="/">Set a free alert</a> and we tell you the moment a race goes on sale or a sold-out ticket comes back.</p>`;
+
 async function handleAboutPage(req: Request, env: Env): Promise<Response> {
   const subscriber = await getSessionSubscriber(req, env);
   const counts = subscriber ? await getWatchCounts(subscriber.id, env) : { tickets: 0, races: 0 };
@@ -9354,7 +9358,7 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
       </tbody></table></div>
       <p class="hint">From the official HYROX FAQ pages for the UK and the US, read on 14 December 2026. The event page of your race on hyrox.com has the last word.</p>
     </div>
-    ${ARTICLE_CTA}
+    ${ARTICLE_CTA_SLIM}
     ${
       soon.length
         ? `<div class="card"><h2>Start times coming up</h2>
@@ -9376,7 +9380,7 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
       <li><b>Spectators.</b> A spectator ticket is valid for the whole race day, so a later start does not cost you your entry.</li></ul>
     </div>
     <div class="card faq"><h2>Questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
-    ${otherGuides(slug)}`;
+    ${ARTICLE_CTA}${otherGuides(slug)}`;
     return page(`${title} | RoxRaceAlerts`, `${nav}${body}`, {}, false, articleSeo(env, `/guides/${slug}`, title, description, faq));
   }
 
@@ -9464,7 +9468,7 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
       ${withFee.length ? `<li><b>Service fee:</b> ${feeLabel(commonFee)} on top at checkout, at ${withFee.length} of ${rows.length} races.</li>` : ""}</ul>
       <p class="hint">Last checked ${escapeHtml(checked)}. Other countries are in the list below.</p>
     </div>
-    ${ARTICLE_CTA}
+    ${ARTICLE_CTA_SLIM}
     <div class="card"><h2>HYROX ticket prices by race</h2>
       <p class="hint">On sale now, soonest first. Tap a race to see what is sold out.</p>
       <div class="price-wrap"><table class="price-table"><thead><tr><th>Race</th><th>Singles</th><th>Doubles</th><th>Relay</th><th>Spectator</th></tr></thead><tbody>${rows
@@ -9479,7 +9483,7 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
     <div class="card"><h2>Pay the listed price, not more</h2>
       <p>Once a ticket type sells out, the only honest way in is a ticket that comes back in the official shop, at the listed price. Set a free alert on the ticket you want and we tell you the moment it is back. See <a href="/guides/sold-out-hyrox-tickets">how to get HYROX tickets after they sell out</a> and <a href="/guides/hyrox-ticket-types">what each ticket type is</a>.</p></div>
     <div class="card faq"><h2>Questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
-    ${has ? "" : ARTICLE_CTA}${otherGuides(slug)}`;
+    ${ARTICLE_CTA}${otherGuides(slug)}`;
     return page(`${title} | RoxRaceAlerts`, `${nav}${body}`, {}, false, articleSeo(env, `/guides/${slug}`, title, description, faq));
   }
 
