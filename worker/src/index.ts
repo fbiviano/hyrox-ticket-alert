@@ -720,7 +720,7 @@ body.wide{max-width:980px}
 @media (max-width:1000px){.layout{flex-direction:column}.main-col,.sidebar{flex:1 1 auto;max-width:none;width:100%}}
 </style></head>
 <body${wide ? ' class="wide"' : ""}>${seo.ownH1 ? '<p class="brand">RoxRaceAlerts</p>' : "<h1>RoxRaceAlerts</h1>"}${body}
-<p><small>Independent HYROX ticket-availability alerts. Not affiliated with HYROX or vivenu. &middot; <a href="/about">About</a> &middot; <a href="/hyrox-schedule">Race schedule</a> &middot; <a href="/guides/sold-out-hyrox-tickets">Sold-out tickets</a> &middot; <a href="/guides/hyrox-ticket-sale-dates">Sale dates</a> &middot; <a href="/guides/hyrox-ticket-types">Ticket types</a> &middot; <a href="/guides/hyrox-ticket-prices">Ticket prices</a> &middot; <a href="/guides/hyrox-spectator-tickets">Spectator tickets</a> &middot; <a href="/tickets-back">Tickets that came back</a> &middot; <a href="/supporters">For gyms</a> &middot; <a href="/feedback">Feedback</a> &middot; <a href="${TRUSTPILOT_REVIEW_URL}" target="_blank" rel="noopener">Review us on Trustpilot</a> &middot; <a href="/partners">Partner with us</a> &middot; <a href="/terms">Terms &amp; refunds</a> &middot; <a href="/privacy">Privacy</a> &middot; <a href="mailto:${SUPPORT_EMAIL}">Contact</a></small></p>
+<p><small>Independent HYROX ticket-availability alerts. Not affiliated with HYROX or vivenu. &middot; <a href="/about">About</a> &middot; <a href="/hyrox-schedule">Race schedule</a> &middot; <a href="/guides/sold-out-hyrox-tickets">Sold-out tickets</a> &middot; <a href="/guides/hyrox-ticket-sale-dates">Sale dates</a> &middot; <a href="/guides/hyrox-ticket-types">Ticket types</a> &middot; <a href="/guides/hyrox-ticket-prices">Ticket prices</a> &middot; <a href="/guides/hyrox-start-times">Start times</a> &middot; <a href="/guides/hyrox-spectator-tickets">Spectator tickets</a> &middot; <a href="/tickets-back">Tickets that came back</a> &middot; <a href="/supporters">For gyms</a> &middot; <a href="/feedback">Feedback</a> &middot; <a href="${TRUSTPILOT_REVIEW_URL}" target="_blank" rel="noopener">Review us on Trustpilot</a> &middot; <a href="/partners">Partner with us</a> &middot; <a href="/terms">Terms &amp; refunds</a> &middot; <a href="/privacy">Privacy</a> &middot; <a href="mailto:${SUPPORT_EMAIL}">Contact</a></small></p>
 <style>.email-hint{font-size:0.9rem;color:#9a6700;margin:6px 0}.email-hint button,.email-hint button:hover{background:none;color:#0645ad;border:0;padding:0;margin:0;font-size:inherit;text-decoration:underline;cursor:pointer}</style>
 <script>
 // "Did you mean name@gmail.com?" under any email field that looks mistyped; one tap takes the fix.
@@ -7370,6 +7370,9 @@ async function nextEditionPage(req: Request, env: Env, ev: DirectoryEvent, upcom
         `<button type="submit" name="priority" value="1">&#9889; Notify me first - ${PRIORITY_PRICE_LABEL}</button>`
       )
     : `<button type="submit" name="priority" value="0">${freeLabel}</button>`;
+  const soloBy = racesByCountry(upcoming, past);
+  const soloIn = soloCountry(ev, soloBy);
+  const soloNext = soloIn ? upcoming.find((e) => !/youngstars/i.test(e.title) && soloCountry(e, soloBy) === soloIn) : undefined;
   const faq: [string, string][] = [
     [
       `When do HYROX ${city} ${nextYear} tickets go on sale?`,
@@ -7387,6 +7390,13 @@ async function nextEditionPage(req: Request, env: Env, ev: DirectoryEvent, upcom
       `Are there HYROX ${city} spectator tickets?`,
       `At most HYROX races spectators need a ticket, sold on the official HYROX shop next to the race tickets once the sale opens, often with free entry for young children. Spectator tickets sell out at the big events too; once the sale is open you can set an alert for them here like for any other ticket type.`,
     ],
+    [
+      `When does HYROX ${city} ${nextYear} registration open?`,
+      `Not announced yet. You register for a HYROX race by buying a ticket in the official HYROX shop, and the next ${city} race has no date or sale date so far. Set a free alert and you get an email the moment registration opens.`,
+    ],
+    ...(soloIn
+      ? ([[`When is the next HYROX race in ${soloIn}?`, soloNext ? `The next HYROX race in ${soloIn} on the official calendar is ${shortRaceName(soloNext.title).name}, starting ${soloNext.event_date}.` : `Not announced yet. The last HYROX race in ${soloIn} was ${name} on ${lastDay}, and no new date is on the official calendar. Set a free alert and we email you when the next one is announced.`]] as [string, string][])
+      : []),
     [
       `Where do I buy HYROX ${city} tickets?`,
       `Only on the official HYROX shop (hyrox.com). RoxRaceAlerts is an independent alert service built by a HYROX athlete; we never sell or reserve tickets.`,
@@ -7423,6 +7433,7 @@ async function nextEditionPage(req: Request, env: Env, ev: DirectoryEvent, upcom
     <div class="hero">
       <h1>HYROX ${escapeHtml(cityShown)} ${nextYear} tickets: next edition not announced yet</h1>
       <p class="hero-sub">The last ${escapeHtml(name)} was on ${escapeHtml(lastDay)}. Nothing is on sale for ${escapeHtml(city)} right now.</p>
+      ${Number(nextYear) === focusYear() ? `<p class="hint"><a href="/hyrox-${nextYear}">All HYROX ${nextYear} races: confirmed dates and cities not announced yet</a></p>` : ""}
     </div>
     <div class="card">
       <h2>Ticket status</h2>
@@ -7765,6 +7776,157 @@ async function countryPage(req: Request, env: Env, slug: string, byCountry: Map<
 // ticket status. "hyrox 2026 schedule" is searched 3,600 times a month in the US alone and the
 // competitor holds first place with a page like this (lookup 2026-11-10); we had none.
 // ---------------------------------------------------------------------------
+/** The calendar year people search for next ("hyrox 2027"): next year from July on, else this year. */
+function focusYear(): number {
+  const now = new Date();
+  return now.getUTCFullYear() + (now.getUTCMonth() >= 6 ? 1 : 0);
+}
+
+/** Country name of a race city, also for countries with a single HYROX city ("helsinki-ii" counts as Helsinki). */
+function countryNameOfCity(slug: string): string {
+  const c = countryOfCity(slug);
+  if (c) return COUNTRIES[c].name;
+  const base = Object.keys(SINGLE_CITY_COUNTRIES).find((k) => slug === k || slug.startsWith(`${k}-`));
+  return base ? SINGLE_CITY_COUNTRIES[base] : "";
+}
+
+/** The country to name on a city page ("next HYROX in Egypt"), only when that country has no page of
+ * its own. Search Console, Nov-Dec 2026: "hyrox egypt 2027", "hyrox greece 2027", "hyrox turkey 2027",
+ * "hyrox malaysia spectator tickets" already land on the city pages at place 6 to 10, so the city
+ * page answers the country question instead of a thin one-race country page competing with it. */
+function soloCountry(ev: DirectoryEvent, byCountry: Map<string, CountryRaces>): string {
+  const slug = citySlug(ev.title);
+  const c = countryOfCity(slug);
+  if (c) return byCountry.has(c) ? "" : inCountry(COUNTRIES[c]);
+  return countryNameOfCity(slug);
+}
+
+/** /hyrox-<year>: the calendar-year view ("hyrox 2027" 3,600 searches a month in the US, "hyrox 2027
+ * schedule" 2,400; 2026-12-14). The schedule page is the season; this page is the year: what is
+ * confirmed, and which cities that raced before have no new date yet. */
+async function handleYearPage(req: Request, env: Env, year: number): Promise<Response> {
+  const subscriber = await getSessionSubscriber(req, env);
+  const counts = subscriber ? await getWatchCounts(subscriber.id, env) : { tickets: 0, races: 0 };
+  const all = await listDirectoryEvents(env);
+  const past = await listPastRaces(env, all);
+  const y = String(year);
+  const fmt = (iso: string, opts: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", ...opts }).format(new Date(`${iso}T00:00:00Z`));
+  const dates = (ev: DirectoryEvent) => {
+    if (!ev.event_date) return "date to be announced";
+    const end = ev.event_end_date && ev.event_end_date > ev.event_date ? ev.event_end_date : null;
+    if (!end) return fmt(ev.event_date, { day: "numeric", month: "long", year: "numeric" });
+    const sameMonth = end.slice(0, 7) === ev.event_date.slice(0, 7);
+    return `${fmt(ev.event_date, sameMonth ? { day: "numeric" } : { day: "numeric", month: "long" })} to ${fmt(end, { day: "numeric", month: "long", year: "numeric" })}`;
+  };
+  const cityOf = (ev: DirectoryEvent) => shortRaceName(ev.title).city;
+  const where = (ev: DirectoryEvent) => {
+    const country = countryNameOfCity(citySlug(ev.title));
+    return `<a href="/hyrox/${ev.slug}"><b>HYROX ${escapeHtml(cityOf(ev))}</b></a>${country ? `, ${escapeHtml(country)}` : ""}`;
+  };
+  const confirmed = all.filter((e) => !/youngstars/i.test(e.title) && (e.event_date || "").startsWith(y));
+  const waiting = past.filter((e) => !/youngstars|world championships/i.test(e.title) && !!e.event_date && e.event_date < `${y}-01-01`);
+  const status = (ev: DirectoryEvent) =>
+    ev.on_sale ? { badge: "On sale now", cls: "on" } : ev.presale_is_live ? { badge: "Pre-sale live", cls: "on" } : ev.presale_live_at ? { badge: "Sale date announced", cls: "soon" } : { badge: "Not on sale yet", cls: "off" };
+
+  const months = new Map<string, DirectoryEvent[]>();
+  for (const ev of confirmed) {
+    const k = ev.event_date!.slice(0, 7);
+    if (!months.has(k)) months.set(k, []);
+    months.get(k)!.push(ev);
+  }
+  const confirmedHtml = [...months]
+    .map(
+      ([k, list]) => `<div class="card"><h2>HYROX ${escapeHtml(fmt(`${k}-01`, { month: "long", year: "numeric" }))}</h2>
+      <ul class="status-list">${list
+        .map((e) => `<li><span>${where(e)}<br><span class="hint">${escapeHtml(`${dates(e)}${e.venue_name ? ` · ${e.venue_name}` : ""}`)}</span></span><span class="event-badge ${status(e).cls}" style="align-self:center">${status(e).badge}</span></li>`)
+        .join("")}</ul></div>`
+    )
+    .join("");
+  // Cities without a new date, by the month of their last race (January first).
+  const byMonth = new Map<number, DirectoryEvent[]>();
+  for (const ev of waiting) {
+    const m = Number(ev.event_date!.slice(5, 7));
+    if (!byMonth.has(m)) byMonth.set(m, []);
+    byMonth.get(m)!.push(ev);
+  }
+  const waitingHtml = waiting.length
+    ? `<div class="card"><h2>Not announced for ${year} yet</h2>
+      <p class="hint">Cities that hosted HYROX before and have no new date. Open a city to get a free email the moment its next race is announced.</p>
+      <ul class="status-list">${[...byMonth]
+        .sort((a, b) => a[0] - b[0])
+        .flatMap(([, list]) => list)
+        .map((e) => `<li><span>${where(e)}<br><span class="hint">Last raced ${escapeHtml(dates(e))}</span></span><span class="event-badge off" style="align-self:center">Not announced</span></li>`)
+        .join("")}</ul></div>`
+    : "";
+
+  const onSale = confirmed.filter((e) => e.on_sale).length;
+  const first = confirmed[0];
+  const last = confirmed[confirmed.length - 1];
+  const worlds = confirmed.find((e) => /world championships/i.test(e.title));
+  const faq: [string, string][] = [
+    [
+      `How many HYROX races are confirmed for ${year}?`,
+      confirmed.length
+        ? `${confirmed.length} HYROX races with a date in ${year} are on the official calendar so far, from HYROX ${cityOf(first)} (${dates(first)}) to HYROX ${cityOf(last)} (${dates(last)}). ${onSale} of them have tickets on sale now. HYROX keeps adding races, and this page follows the calendar on hyrox.com on its own.`
+        : `No HYROX race with a date in ${year} is on the official calendar yet. This page follows the calendar on hyrox.com on its own.`,
+    ],
+  ];
+  if (waiting.length)
+    faq.push([
+      `Which HYROX cities are not announced for ${year} yet?`,
+      `${waiting.length} cities that hosted HYROX before have no new date on the official calendar, among them ${listWords(waiting.slice(0, 10).map((e) => cityOf(e)))}. Nothing is confirmed until it appears on hyrox.com; each city page here sends a free email when its next race is announced.`,
+    ]);
+  if (worlds)
+    faq.push([`When and where are the HYROX World Championships ${year}?`, `The HYROX World Championships take place in ${cityOf(worlds).replace(/world championships\s*/i, "")}, ${dates(worlds)}${worlds.venue_name ? ` at ${worlds.venue_name}` : ""}.`]);
+  faq.push(
+    [`When do HYROX ${year} tickets go on sale?`, `Every race has its own sale date, usually announced a few weeks ahead and often with a pre-sale first. ${onSale} of the ${confirmed.length} confirmed ${year} races are on sale now. Open a race and set a free alert: you get an email the moment its sale opens or a sold-out ticket comes back.`],
+    [`Is this the official HYROX ${year} calendar?`, `No. RoxRaceAlerts is an independent alert service built by a HYROX athlete. Dates and venues come from the official event pages on hyrox.com, which remains the source of truth; tickets are only sold in the official HYROX shop.`]
+  );
+
+  const title = `HYROX ${year}: All Confirmed Races, Dates & Cities Still to Be Announced | RoxRaceAlerts`;
+  const description = `HYROX ${year}: ${confirmed.length} confirmed races with dates and ticket status${waiting.length ? `, plus ${waiting.length} cities with no ${year} date yet` : ""}. Free alert when a race is announced or its tickets go on sale.`;
+  const pageUrl = `${env.SITE_URL}/hyrox-${year}`;
+  const seo: PageSeo = {
+    description,
+    canonical: pageUrl,
+    ownH1: true,
+    jsonLd: [
+      {
+        "@context": "https://schema.org",
+        "@type": "BreadcrumbList",
+        itemListElement: [
+          { "@type": "ListItem", position: 1, name: "HYROX races", item: `${env.SITE_URL}/` },
+          { "@type": "ListItem", position: 2, name: `HYROX ${year}`, item: pageUrl },
+        ],
+      },
+      {
+        "@context": "https://schema.org",
+        "@type": "ItemList",
+        name: `HYROX ${year} races`,
+        itemListElement: confirmed.map((e, i) => ({ "@type": "ListItem", position: i + 1, name: `HYROX ${cityOf(e)} (${dates(e)})`, url: `${env.SITE_URL}/hyrox/${e.slug}` })),
+      },
+      { "@context": "https://schema.org", "@type": "FAQPage", mainEntity: faq.map(([q, a]) => ({ "@type": "Question", name: q, acceptedAnswer: { "@type": "Answer", text: a } })) },
+    ],
+  };
+  return page(
+    title,
+    `${navBar("/", subscriber, counts.tickets + counts.races, !subscriber, env)}
+    <div class="hero">
+      <h1>HYROX ${year}: confirmed races and cities still to be announced</h1>
+      <p class="hero-sub">${confirmed.length} races confirmed for ${year}, ${onSale} on sale now${waiting.length ? `, ${waiting.length} cities without a new date` : ""}.</p>
+      <p class="hint"><a href="/hyrox-schedule">Full season schedule, including races already held</a></p>
+    </div>
+    ${ARTICLE_CTA}
+    ${confirmedHtml}
+    ${waitingHtml}
+    <div class="card faq"><h2>HYROX ${year}: questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
+    ${countryLinksHtml(racesByCountry(all, past), "", false)}`,
+    {},
+    false,
+    seo
+  );
+}
+
 async function handleSchedulePage(req: Request, env: Env): Promise<Response> {
   const subscriber = await getSessionSubscriber(req, env);
   const counts = subscriber ? await getWatchCounts(subscriber.id, env) : { tickets: 0, races: 0 };
@@ -7904,6 +8066,7 @@ async function handleSchedulePage(req: Request, env: Env): Promise<Response> {
     <div class="hero">
       <h1>HYROX ${years} schedule: every race date and city</h1>
       <p class="hero-sub">The HYROX race calendar for the ${years} season: ${events.length} upcoming races, ${onSale} with tickets on sale now${done.length ? `, ${done.length} already held` : ""}. Updated around the clock from the official event pages.</p>
+      <p class="hint"><a href="/hyrox-${focusYear()}">HYROX ${focusYear()}: confirmed races and cities still to be announced</a></p>
     </div>
     ${monthsHtml}
     ${doneHtml}
@@ -8509,6 +8672,13 @@ async function handleRacePage(req: Request, env: Env, slug: string): Promise<Res
     if (gone) return nextEditionPage(req, env, gone, events, past);
     const byCountry = racesByCountry(events, past);
     if (byCountry.has(slug)) return countryPage(req, env, slug, byCountry);
+    // Old addresses of a city that now has two editions ("helsinki" -> "helsinki-i", "helsinki-2027" ->
+    // the 2027 one): Google still showed the dead ones in December 2026.
+    const ym = slug.match(/^(.+)-(20\d\d)$/);
+    const baseSlug = ym ? ym[1] : slug;
+    const cands = [...events, ...past].filter((e) => !!e.slug && (e.slug === baseSlug || e.slug.startsWith(`${baseSlug}-`)));
+    const moved = (ym && cands.find((e) => (e.event_date || "").startsWith(ym[2]))) || cands[0];
+    if (moved && moved.slug !== slug) return Response.redirect(`${env.SITE_URL}/hyrox/${moved.slug}`, 301);
     const r = page("Race not found", `<div class="card"><p>We don't know an upcoming HYROX race at that address. <a href="/">See all upcoming HYROX races</a>.</p></div>`);
     return new Response(r.body, { status: 404, headers: r.headers });
   }
@@ -8570,6 +8740,9 @@ async function handleRacePage(req: Request, env: Env, slug: string): Promise<Res
         ev.on_sale ? `<a href="${pickUrl}">watch the spectator ticket</a>` : "set the alert above"
       } and we tell you the moment one is available.${hasSpectatorPage(ev) ? ` <a href="/hyrox/${ev.slug}/spectator-tickets">HYROX ${escapeHtml(city)} spectator tickets: status and questions</a>.` : ""} <a href="/guides/hyrox-spectator-tickets">How HYROX spectator tickets work</a>.</p></div>`;
 
+  const soloBy = racesByCountry(events, past);
+  const soloIn = soloCountry(ev, soloBy);
+  const soloNext = soloIn ? events.find((e) => !/youngstars/i.test(e.title) && soloCountry(e, soloBy) === soloIn) : undefined;
   const faq: [string, string][] = [
     [
       `HYROX ${city} ${year} ticket release date: when do tickets go on sale?`,
@@ -8628,6 +8801,28 @@ async function handleRacePage(req: Request, env: Env, slug: string): Promise<Res
             }`,
           ],
         ] as [string, string][])
+      : []),
+    // 2026-12-14: searches that found race pages far down ("hyrox houston 2027 registration", "hyrox
+    // las vegas registration" at place 53-58; "hyrox miami start times"), and the country question for
+    // countries whose only page is this city. Start-time facts: official HYROX FAQ (UK, US), read 2026-12-14.
+    [
+      `When does HYROX ${city} ${year} registration open?`,
+      ev.on_sale
+        ? `Registration for ${name} is open now. You register by buying your ticket in the official HYROX shop; if your ticket type is sold out, set a free alert here and we tell you the moment it is back.`
+        : ev.presale_live_at
+          ? `Registration for ${name} opens ${saleWhen}, when the tickets go on sale in the official HYROX shop. Set a free alert and we email you the moment it opens.`
+          : `HYROX hasn't announced when registration for ${name} opens. You register by buying a ticket in the official HYROX shop; set a free alert and we email you the moment the sale opens.`,
+    ],
+    ...(ev.event_date
+      ? ([
+          [
+            `When do HYROX ${city} start times come out?`,
+            `About 3 days before the event, so around ${new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(Date.parse(`${ev.event_date}T00:00:00Z`) - 3 * 86400_000))} for ${name}. You find yours under "Start List" on the official event page; the wave times per division are announced about two weeks before. The official HYROX FAQ recommends arriving 90 minutes before your start.`,
+          ],
+        ] as [string, string][])
+      : []),
+    ...(soloIn
+      ? ([[`When is the next HYROX race in ${soloIn}?`, `${soloNext && soloNext.slug !== ev.slug ? `The next HYROX race in ${soloIn} on the official calendar is ${shortRaceName(soloNext.title).name}, starting ${soloNext.event_date}. ${name} follows on ${raceDays}.` : `The next HYROX race in ${soloIn} on the official calendar is ${name}, ${raceDays}.`} ${status.sentence}`]] as [string, string][])
       : []),
     [
       `Where do I buy HYROX ${city} tickets?`,
@@ -8946,7 +9141,7 @@ function homeSeo(env: Env): PageSeo {
 // this site") and evergreen guides for the questions athletes search for. The sale-dates and
 // ticket-types guides fill themselves from the directory data.
 // ---------------------------------------------------------------------------
-const GUIDE_SLUGS = ["sold-out-hyrox-tickets", "hyrox-ticket-sale-dates", "hyrox-ticket-types", "hyrox-ticket-prices", "hyrox-spectator-tickets"] as const;
+const GUIDE_SLUGS = ["sold-out-hyrox-tickets", "hyrox-ticket-sale-dates", "hyrox-ticket-types", "hyrox-ticket-prices", "hyrox-start-times", "hyrox-spectator-tickets"] as const;
 
 function articleSeo(env: Env, path: string, title: string, description: string, faq: [string, string][] = []): PageSeo {
   return {
@@ -9124,6 +9319,64 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
     }
     <div class="card faq"><h2>Questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
     ${ARTICLE_CTA}${otherGuides(slug)}`;
+    return page(`${title} | RoxRaceAlerts`, `${nav}${body}`, {}, false, articleSeo(env, `/guides/${slug}`, title, description, faq));
+  }
+
+  if (slug === "hyrox-start-times") {
+    // 2026-12-14: "hyrox start times" is searched about 1,000 times a month in the US and 1,300 in the
+    // UK, and "hyrox melbourne delay" was the top new search of race week (90 shown, no page to answer).
+    // Facts only from the official HYROX FAQ pages for the UK (hyroxuk.com/faq) and the US
+    // (hyroxus.com/faq), read 2026-12-14. Neither says anything about delays, so the page says that.
+    const title = GUIDE_TITLES[slug];
+    const day = (iso: string, opts: Intl.DateTimeFormatOptions = { day: "numeric", month: "long" }) => new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", ...opts }).format(new Date(`${iso}T00:00:00Z`));
+    const minus = (iso: string, days: number) => new Date(Date.parse(`${iso}T00:00:00Z`) - days * 86400_000).toISOString().slice(0, 10);
+    const today = todayIso();
+    const soon = races.filter((e) => e.event_date && !/youngstars/i.test(e.title) && minus(e.event_date, 28) <= today).slice(0, 14);
+    const description = "When HYROX start times come out (about 3 days before the race), where to find yours, when to arrive, and what to do when a race day runs late. From the official HYROX FAQ.";
+    const faq: [string, string][] = [
+      ["When do HYROX start times come out?", "Your individual start time is published online about 3 days before the event, according to the official HYROX FAQ. The wave times for each division are announced about two weeks before the event."],
+      ["Where do I find my HYROX start time?", "On the official event page on hyrox.com: open your race and click \"Start List\". At check-in you also get a race number that shows your start time and your position in the wave."],
+      ["Can I choose my HYROX start time?", "No. When you sign up you can enter the finish time you expect; athletes who expect to be fastest start in the first waves of their division. Without an estimate you are placed in a wave of your division at random."],
+      ["What time should I arrive for my HYROX race?", "The official HYROX FAQ recommends arriving 90 minutes before your start time, to register, drop your bag and warm up, and entering the start tunnel 10 minutes before your start."],
+      ["What time does a HYROX race day start and finish?", "The official FAQ for the US says an event day normally runs between 8:00 AM and 9:00 PM, and each division has its own start time. The exact times for a race are on its official event page."],
+      ["What happens if HYROX is delayed or running late?", "The official HYROX FAQ has no rule about delays. The Start List on the official event page is the place to check your start time, and at the venue there is a separate help desk at check-in for questions on the day. Spectators with a ticket for that day are not affected by a later start: a spectator ticket is valid for the whole race day."],
+      ["Why don't I have a HYROX start time?", "Athlete tickets must be personalised at least two weeks before the event to be given a start time, according to the official HYROX FAQ. If yours is personalised and the Start List is out without you on it, contact the customer support named on the event page."],
+      ["How long does a HYROX race take?", "It depends on your fitness. The official FAQ puts the average finish time of the 2024/25 season at 1.5 hours, and there is no time limit."],
+    ];
+    const body = `<div class="hero"><h1>${escapeHtml(title)}</h1><p class="hero-sub">You get your start time about 3 days before the race. Here is the timeline, where to look, and what to do if the day runs late.</p></div>
+    <div class="card">
+      <h2>When do you get your HYROX start time?</h2>
+      <div class="price-wrap"><table class="price-table" style="white-space:normal"><thead><tr><th>When</th><th>What happens</th></tr></thead><tbody>
+        <tr><td><b>At sign-up</b></td><td style="white-space:normal">You enter the finish time you expect. You cannot pick a start time.</td></tr>
+        <tr><td><b>2 weeks before</b></td><td style="white-space:normal">Wave times per division are announced. Your ticket must be personalised by now.</td></tr>
+        <tr><td><b>About 3 days before</b></td><td style="white-space:normal">Your own start time is online: official event page, then "Start List".</td></tr>
+        <tr><td><b>Race day</b></td><td style="white-space:normal">Arrive 90 minutes before your start. Enter the start tunnel 10 minutes before.</td></tr>
+      </tbody></table></div>
+      <p class="hint">From the official HYROX FAQ pages for the UK and the US, read on 14 December 2026. The event page of your race on hyrox.com has the last word.</p>
+    </div>
+    ${ARTICLE_CTA}
+    ${
+      soon.length
+        ? `<div class="card"><h2>Start times coming up</h2>
+      <p class="hint">Races in the next four weeks. Start times are due about 3 days before the first race day.</p>
+      <ul class="status-list">${soon
+        .map((e) => {
+          const due = minus(e.event_date!, 3);
+          const out = due <= today;
+          return `<li><span>${raceLink(e)}<br><span class="hint">Starts ${escapeHtml(day(e.event_date!, { day: "numeric", month: "long", year: "numeric" }))}</span></span><span class="event-badge ${out ? "on" : "soon"}" style="align-self:center">${e.event_date! <= today ? "Race on now" : out ? "Due now" : `Due about ${escapeHtml(day(due))}`}</span></li>`;
+        })
+        .join("")}</ul></div>`
+        : ""
+    }
+    <div class="card">
+      <h2>If the race day runs late</h2>
+      <ul><li><b>No official rule.</b> The HYROX FAQ says nothing about delays.</li>
+      <li><b>Check the Start List.</b> It is on the official event page of your race.</li>
+      <li><b>Ask on site.</b> There is a separate help desk at check-in.</li>
+      <li><b>Spectators.</b> A spectator ticket is valid for the whole race day, so a later start does not cost you your entry.</li></ul>
+    </div>
+    <div class="card faq"><h2>Questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
+    ${otherGuides(slug)}`;
     return page(`${title} | RoxRaceAlerts`, `${nav}${body}`, {}, false, articleSeo(env, `/guides/${slug}`, title, description, faq));
   }
 
@@ -9342,6 +9595,7 @@ const GUIDE_TITLES: Record<(typeof GUIDE_SLUGS)[number], string> = {
   // 2026-12-14: no page answered the price searches ("hyrox cost" 1,300/month US, "how much does hyrox
   // cost" 1,000, "how much are hyrox tickets" 880, "hyrox ticket price" 480); we sat at place 21-45.
   "hyrox-ticket-prices": `HYROX ticket prices 20${SEASON_LABEL}: how much does HYROX cost? Every race`,
+  "hyrox-start-times": "HYROX start times: when they come out, where to find yours & delays",
   // 2026-11-10: "do you need one" -> "do they sell out": the page's most-shown search is "do hyrox
   // spectator tickets sell out" (place 7, no clicks). "HYROX spectator tickets" and "sold out" stay.
   // 2026-12-08 TEST 2: the title asked "do they sell out?" without answering; "do hyrox spectator
@@ -9656,6 +9910,7 @@ async function handleSitemap(env: Env): Promise<Response> {
     ...GUIDE_SLUGS.map((s) => ({ loc: `${env.SITE_URL}/guides/${s}`, changefreq: "weekly", priority: "0.7" })),
     ...Object.values(LOCAL_SPECTATOR_PATHS).map((p) => ({ loc: `${env.SITE_URL}${p}`, changefreq: "weekly", priority: "0.7" })),
     { loc: `${env.SITE_URL}/hyrox-schedule`, changefreq: "daily", priority: "0.8" },
+    { loc: `${env.SITE_URL}/hyrox-${focusYear()}`, changefreq: "daily", priority: "0.8" },
     { loc: `${env.SITE_URL}/tickets-back`, changefreq: "daily", priority: "0.7" },
     { loc: `${env.SITE_URL}/about`, changefreq: "monthly", priority: "0.5" },
     { loc: `${env.SITE_URL}/supporters`, changefreq: "monthly", priority: "0.5" },
@@ -9679,7 +9934,7 @@ const INDEXNOW_KEY = "8f3c1e7a52b94d06a1c4e9f7b2d8356c";
 async function publicUrls(env: Env): Promise<string[]> {
   const races = await listDirectoryEvents(env);
   const past = await listPastRaces(env, races);
-  return [`${env.SITE_URL}/`, ...[...races, ...past].map((r) => `${env.SITE_URL}/hyrox/${r.slug}`), ...races.filter(hasSpectatorPage).map((r) => `${env.SITE_URL}/hyrox/${r.slug}/spectator-tickets`),...[...racesByCountry(races, past).keys()].map((c) => `${env.SITE_URL}/hyrox/${c}`), ...GUIDE_SLUGS.map((s) => `${env.SITE_URL}/guides/${s}`), ...Object.values(LOCAL_SPECTATOR_PATHS).map((p) => `${env.SITE_URL}${p}`), `${env.SITE_URL}/hyrox-schedule`, `${env.SITE_URL}/tickets-back`, `${env.SITE_URL}/about`, `${env.SITE_URL}/supporters`, `${env.SITE_URL}/partners`];
+  return [`${env.SITE_URL}/`, ...[...races, ...past].map((r) => `${env.SITE_URL}/hyrox/${r.slug}`), ...races.filter(hasSpectatorPage).map((r) => `${env.SITE_URL}/hyrox/${r.slug}/spectator-tickets`),...[...racesByCountry(races, past).keys()].map((c) => `${env.SITE_URL}/hyrox/${c}`), ...GUIDE_SLUGS.map((s) => `${env.SITE_URL}/guides/${s}`), ...Object.values(LOCAL_SPECTATOR_PATHS).map((p) => `${env.SITE_URL}${p}`), `${env.SITE_URL}/hyrox-schedule`, `${env.SITE_URL}/hyrox-${focusYear()}`, `${env.SITE_URL}/tickets-back`, `${env.SITE_URL}/about`, `${env.SITE_URL}/supporters`, `${env.SITE_URL}/partners`];
 }
 
 /** Submits all public URLs to IndexNow. Production only (the key file must be served on the same
@@ -9721,9 +9976,12 @@ async function submitIndexNow(env: Env, force = false): Promise<{ status: number
 // ---------------------------------------------------------------------------
 const SEO_SITE = "roxracealerts.com";
 // Last six added 2026-11-10: city ticket searches where RoxRadar sits only at place 7-10 (OpenSEO lookup).
+// 2026-12-14: finished races (Dallas, Anaheim, Nashville 2026) and searches nobody makes ("hyrox ticket
+// release", "hyrox alerts") replaced by what the pages built since then should win.
 const SEO_TRACKED = [
-  "hyrox race alerts", "hyrox alerts", "hyrox ticket alerts", "roxracealerts", "hyrox tickets", "hyrox tickets sold out", "hyrox waitlist", "hyrox ticket release",
-  "hyrox nashville tickets", "hyrox nashville 2026 tickets", "hyrox houston 2026 tickets", "hyrox dallas 2026 tickets", "hyrox anaheim 2026 tickets", "hyrox nyc tickets",
+  "roxracealerts", "hyrox tickets", "hyrox spectator tickets", "hyrox spectator tickets sold out", "do hyrox spectator tickets sell out",
+  "how much are hyrox tickets", "hyrox ticket price", "hyrox cost", "hyrox 2027", "hyrox 2027 schedule", "hyrox start times", "hyrox registration",
+  "hyrox nyc tickets", "hyrox chicago tickets", "hyrox houston tickets", "hyrox manchester spectator tickets",
 ];
 
 type GscRow = { keys?: string[]; clicks: number; impressions: number; position: number };
@@ -11729,6 +11987,8 @@ const worker = {
       const racePage = url.pathname.match(/^\/hyrox\/([a-z0-9-]{1,60})\/?$/);
       if (racePage && req.method === "GET") return await handleRacePage(req, env, racePage[1]);
       if ((url.pathname === "/hyrox" || url.pathname === "/hyrox/") && req.method === "GET") return Response.redirect(`${env.SITE_URL}/`, 301);
+      const yearPage = url.pathname.match(/^\/hyrox-(20\d\d)\/?$/);
+      if (yearPage && req.method === "GET") return Number(yearPage[1]) === focusYear() ? await handleYearPage(req, env, focusYear()) : Response.redirect(`${env.SITE_URL}/hyrox-schedule`, 302);
       if (url.pathname === "/hyrox-schedule" && req.method === "GET") return await handleSchedulePage(req, env);
       if ((url.pathname === "/schedule" || url.pathname === "/hyrox-schedule/" || url.pathname === "/hyrox-calendar") && req.method === "GET") return Response.redirect(`${env.SITE_URL}/hyrox-schedule`, 301);
       if (url.pathname === "/about" && req.method === "GET") return await handleAboutPage(req, env);
