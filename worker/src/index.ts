@@ -9144,7 +9144,7 @@ function homeSeo(env: Env): PageSeo {
 // this site") and evergreen guides for the questions athletes search for. The sale-dates and
 // ticket-types guides fill themselves from the directory data.
 // ---------------------------------------------------------------------------
-const GUIDE_SLUGS = ["sold-out-hyrox-tickets", "hyrox-ticket-sale-dates", "hyrox-ticket-types", "hyrox-ticket-prices", "hyrox-start-times", "hyrox-spectator-tickets"] as const;
+const GUIDE_SLUGS = ["sold-out-hyrox-tickets", "hyrox-ticket-sale-dates", "hyrox-ticket-types", "hyrox-ticket-prices", "hyrox-start-times", "hyrox-registration", "hyrox-early-access", "hyrox-spectator-tickets"] as const;
 
 function articleSeo(env: Env, path: string, title: string, description: string, faq: [string, string][] = []): PageSeo {
   return {
@@ -9324,6 +9324,104 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
             .join("")}</ul></div>`
         : ""
     }
+    <div class="card faq"><h2>Questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
+    ${ARTICLE_CTA}${otherGuides(slug)}`;
+    return page(`${title} | RoxRaceAlerts`, `${nav}${body}`, {}, false, articleSeo(env, `/guides/${slug}`, title, description, faq));
+  }
+
+  if (slug === "hyrox-registration") {
+    // 2026-12-14: "hyrox registration" is searched about 880 times a month in the US. Facts only from the
+    // official HYROX FAQ pages (hyroxuk.com/faq, hyroxus.com/faq, hyroxaustralia.com/faq, hyroxdach.com/faq),
+    // read 2026-12-14.
+    const title = GUIDE_TITLES[slug];
+    const live = races.filter((e) => !/youngstars/i.test(e.title));
+    const open = live.filter((e) => e.on_sale);
+    const announced = live.filter((e) => !e.on_sale && e.presale_live_at);
+    const notYet = live.filter((e) => !e.on_sale && !e.presale_live_at);
+    const description = `How HYROX registration works: where to sign up, what you need, and what happens after you buy. Registration is open for ${open.length} races now${announced.length ? `, ${announced.length} more have an opening date` : ""}.`;
+    const faq: [string, string][] = [
+      ["How do I register for HYROX?", "You register by buying an athlete ticket in the official HYROX ticket shop: open your race on hyrox.com, click \"Buy tickets\", choose \"Athlete tickets\" and pick your division. There is no separate registration form."],
+      ["When does HYROX registration open?", `Every race opens on its own date, announced by HYROX a few weeks ahead. Registration is open for ${open.length} races right now${announced.length ? ` and ${announced.length} more have an announced opening date` : ""}; both lists are on this page.`],
+      ["Do I need to qualify for HYROX?", "No. According to the official HYROX FAQ you can register for any division without qualifying, and there is no time limit in the race. You must be at least 16 years old. Only the World Championships need a qualification."],
+      ["Do I need a HYROX account to register?", "No. The official FAQ says you can buy a ticket without an account. An account keeps your tickets in one place, but each country has its own booking system, so you have a separate account per country."],
+      ["What do I have to do after registering?", "Personalise your ticket: the confirmation page and the email have a link for it. The official FAQ says athlete tickets must be personalised at least two weeks before the event, otherwise you get no start time and no QR code for check-in. In Doubles and Relay, every team member gets an email to sign the waiver."],
+      ["Can I change or cancel my HYROX registration?", "Only with the Flex Add-On, which you choose when you buy the ticket. With it, the official FAQ allows a name change up to 1 day before your race day, a 100% refund up to 31 days before and 50% up to 7 days before. Without it there are no changes and no refunds. Moving to another race or division is not possible, and the rules can differ by event."],
+      ["HYROX registration is sold out. What now?", "Sold-out tickets come back when athletes cancel or change their plans. The official shop has a notification list, and a free RoxRaceAlerts alert emails you the moment the ticket type you want is available again."],
+    ];
+    const list = (items: DirectoryEvent[], right: (e: DirectoryEvent) => string) =>
+      `<ul class="status-list">${items.map((e) => `<li><span>${raceLink(e)}</span><span>${right(e)}</span></li>`).join("")}</ul>`;
+    const body = `<div class="hero"><h1>${escapeHtml(title)}</h1><p class="hero-sub">Registering for HYROX means buying your ticket in the official shop. Here are the steps and what you need.</p></div>
+    <div class="card">
+      <h2>How to register for a HYROX race</h2>
+      <div class="price-wrap"><table class="price-table"><thead><tr><th>Step</th><th>What you do</th></tr></thead><tbody>
+        <tr><td><b>1. Pick your race</b></td><td style="white-space:normal">Open the race on hyrox.com and click "Buy tickets", then "Athlete tickets".</td></tr>
+        <tr><td><b>2. Choose a division</b></td><td style="white-space:normal">Open, Pro, Doubles or Relay, and the race day. No qualification needed.</td></tr>
+        <tr><td><b>3. Pay</b></td><td style="white-space:normal">No account needed. The Flex Add-On (name change, refund) can only be added now.</td></tr>
+        <tr><td><b>4. Personalise</b></td><td style="white-space:normal">Use the link in your confirmation email, at least two weeks before the race.</td></tr>
+        <tr><td><b>5. Race day</b></td><td style="white-space:normal">Bring your QR code and ID to check-in.</td></tr>
+      </tbody></table></div>
+      <ul><li><b>Minimum age:</b> 16.</li>
+      <li><b>Doubles and Relay:</b> every team member signs the waiver by email.</li>
+      <li><b>Cost:</b> see <a href="/guides/hyrox-ticket-prices">today's ticket prices, race by race</a>.</li></ul>
+      <p class="hint">From the official HYROX FAQ pages (UK, US, Australia, Germany), read on 14 December 2026. The event page of your race on hyrox.com has the last word.</p>
+    </div>
+    ${ARTICLE_CTA_SLIM}
+    ${announced.length ? `<div class="card"><h2>Registration opening soon (${announced.length})</h2>${list(announced, (e) => escapeHtml(formatInTimezone(e.presale_live_at!, e.presale_timezone)))}</div>` : ""}
+    <div class="card"><h2>Registration open now (${open.length})</h2><p class="hint">Open a race to see which ticket types are still available.</p>${list(open, (e) => `Race ${escapeHtml(e.event_date || "TBA")}`)}</div>
+    ${notYet.length ? `<div class="card"><h2>Registration not open yet (${notYet.length})</h2><p class="hint">No opening date announced. Open a race to get a free email the moment it opens.</p>${list(notYet, (e) => `Race ${escapeHtml(e.event_date || "TBA")}`)}</div>` : ""}
+    <div class="card faq"><h2>Questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
+    ${ARTICLE_CTA}${otherGuides(slug)}`;
+    return page(`${title} | RoxRaceAlerts`, `${nav}${body}`, {}, false, articleSeo(env, `/guides/${slug}`, title, description, faq));
+  }
+
+  if (slug === "hyrox-early-access") {
+    // 2026-12-14: "hyrox early access" is searched about 260 times a month in the US. HYROX has no FAQ
+    // entry on it, so every statement is taken from the sale announcements of the regional HYROX
+    // accounts and newsletters between August and December 2026 (UK: Manchester, Glasgow; US: Anaheim,
+    // Las Vegas, Miami Beach, Houston, San Diego, Portland, Minneapolis; Vienna, Cologne, Toulouse,
+    // Verona, Milan, Gujarat, Dubai, Cairo, Buenos Aires, Santiago, Amsterdam). Who gets US early
+    // access was not stated in those announcements, so the page does not say.
+    const title = GUIDE_TITLES[slug];
+    const live = races.filter((e) => !/youngstars/i.test(e.title));
+    const preNow = live.filter((e) => !e.on_sale && e.presale_is_live);
+    const announced = live.filter((e) => !e.on_sale && e.presale_live_at);
+    const notYet = live.filter((e) => !e.on_sale && !e.presale_live_at && !e.presale_is_live);
+    const description = "HYROX early access explained: who gets to buy tickets before the public sale, how many days earlier it opens in each region, and how to get in. With the races whose sale is coming up.";
+    const faq: [string, string][] = [
+      ["What is HYROX early access?", "A sale window that opens before the public sale of a race. HYROX gives it to selected groups, mostly members of affiliated gyms (HYROX Training Clubs) and volunteers or judges. It is also called pre-sale."],
+      ["Who gets HYROX early access?", "It depends on the region. In the 2026/27 season the UK gave it to affiliate gym members and volunteers; Germany, Austria and France to Training Clubs first and judges or volunteers a day later; Italy to Training Clubs; Argentina and Chile to people on the race's VIP list."],
+      ["How do I get a HYROX early access code?", "Through your gym or your volunteer work. Members of a HYROX Training Club or affiliate gym get the link and code from the gym, and volunteers and judges get theirs by email from HYROX. Where a race has a VIP list, you sign up for it on the race's page before the sale."],
+      ["How long before the public sale is early access?", "Usually one to two days. In the US the 2026/27 sales opened early access on a Tuesday at 10 AM local time and the public sale on the Thursday at 12 PM. In Italy the gym pre-sale ran 48 hours, and in Argentina and Chile the VIP list got in 3 hours early."],
+      ["Do tickets sell out during early access?", "They can. HYROX Italy warned its gyms that tickets could run out before the 48 hours were over. What is left, and what comes back later, goes to the public sale."],
+      ["Does every HYROX race have early access?", "No. Some sales are announced with a public sale time only. The official event page and the regional HYROX account say what applies to a race."],
+      ["I have no early access. What can I do?", "Be there the minute the public sale opens, and keep watching after it: sold-out tickets come back when athletes cancel. A free RoxRaceAlerts alert emails you when the sale opens and when a sold-out ticket is available again."],
+    ];
+    const list = (items: DirectoryEvent[], right: (e: DirectoryEvent) => string) =>
+      `<ul class="status-list">${items.map((e) => `<li><span>${raceLink(e)}</span><span>${right(e)}</span></li>`).join("")}</ul>`;
+    const body = `<div class="hero"><h1>${escapeHtml(title)}</h1><p class="hero-sub">Early access lets some groups buy before the public sale. Here is who gets it, how much earlier, and how to get in.</p></div>
+    <div class="card">
+      <h2>Who gets early access, by region</h2>
+      <div class="price-wrap"><table class="price-table"><thead><tr><th>Region</th><th>Who</th><th>How early</th></tr></thead><tbody>
+        <tr><td><b>USA</b></td><td style="white-space:normal">Announced as "Early Access" for each race</td><td style="white-space:normal">2 days</td></tr>
+        <tr><td><b>UK</b></td><td style="white-space:normal">Affiliate gym members, volunteers</td><td style="white-space:normal">Before the public sale</td></tr>
+        <tr><td><b>Germany, Austria</b></td><td style="white-space:normal">Training Clubs, then judges</td><td style="white-space:normal">2 days, 1 day</td></tr>
+        <tr><td><b>France</b></td><td style="white-space:normal">Affiliated gyms, then volunteers</td><td style="white-space:normal">2 days, 1 day</td></tr>
+        <tr><td><b>Italy</b></td><td style="white-space:normal">Training Clubs</td><td style="white-space:normal">48 hours</td></tr>
+        <tr><td><b>Argentina, Chile</b></td><td style="white-space:normal">VIP list of the race</td><td style="white-space:normal">3 hours</td></tr>
+      </tbody></table></div>
+      <p class="hint">From the sale announcements of the regional HYROX accounts and newsletters, August to December 2026. HYROX can change this per race; the official event page has the last word.</p>
+    </div>
+    <div class="card">
+      <h2>How to get early access</h2>
+      <ul><li><b>Train at an affiliated gym.</b> HYROX Training Clubs and affiliate gyms get a link and a code to pass on to their members.</li>
+      <li><b>Volunteer or judge.</b> Volunteers and judges get their own early window by email.</li>
+      <li><b>Join the VIP list.</b> Where a race offers one, you sign up on its page before the sale.</li>
+      <li><b>No access?</b> The public sale follows one to two days later, and sold-out tickets come back afterwards.</li></ul>
+    </div>
+    ${ARTICLE_CTA_SLIM}
+    ${preNow.length ? `<div class="card"><h2>Early access open now (${preNow.length})</h2>${list(preNow, () => `<span class="event-badge on">Pre-sale live</span>`)}</div>` : ""}
+    ${announced.length ? `<div class="card"><h2>Public sale dates announced (${announced.length})</h2><p class="hint">Early access, where a race has it, opens before these times.</p>${list(announced, (e) => escapeHtml(formatInTimezone(e.presale_live_at!, e.presale_timezone)))}</div>` : ""}
+    ${notYet.length ? `<div class="card"><h2>Sale not announced yet (${notYet.length})</h2><p class="hint">Open a race to get a free email the moment its pre-sale or public sale opens.</p>${list(notYet, (e) => `Race ${escapeHtml(e.event_date || "TBA")}`)}</div>` : ""}
     <div class="card faq"><h2>Questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
     ${ARTICLE_CTA}${otherGuides(slug)}`;
     return page(`${title} | RoxRaceAlerts`, `${nav}${body}`, {}, false, articleSeo(env, `/guides/${slug}`, title, description, faq));
@@ -9602,6 +9700,8 @@ const GUIDE_TITLES: Record<(typeof GUIDE_SLUGS)[number], string> = {
   // 2026-12-14: no page answered the price searches ("hyrox cost" 1,300/month US, "how much does hyrox
   // cost" 1,000, "how much are hyrox tickets" 880, "hyrox ticket price" 480); we sat at place 21-45.
   "hyrox-ticket-prices": `HYROX ticket prices 20${SEASON_LABEL}: how much does HYROX cost? Every race`,
+  "hyrox-registration": "HYROX registration: how to sign up, when it opens & what you need",
+  "hyrox-early-access": "HYROX early access: who gets pre-sale tickets and how to get in",
   "hyrox-start-times": "HYROX start times: when they come out, where to find yours & delays",
   // 2026-11-10: "do you need one" -> "do they sell out": the page's most-shown search is "do hyrox
   // spectator tickets sell out" (place 7, no clicks). "HYROX spectator tickets" and "sold out" stay.
