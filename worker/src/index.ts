@@ -8434,29 +8434,19 @@ async function raceAlertCta(env: Env, subscriber: Awaited<ReturnType<typeof getS
   const offerPriority = priorityOfferedTo(env, subscriber) && !hasPriority;
   const seasonLabel = seasonButtonLabel(await seasonPriceFor(env, subscriber?.id));
   const saleButtons = offerPriority
-    ? priorityChoiceHtml(
-        env,
-        "race",
-        `<button type="submit" name="priority" value="0">Alert me - free</button>`,
-        `<button type="submit" name="priority" value="1">&#9889; Notify me first - ${PRIORITY_PRICE_LABEL}</button>`,
-        `<button type="submit" name="priority" value="season">&#9889; ${seasonLabel}</button>`
-      )
+    ? `<button type="submit" name="priority" value="0">Alert me when ${escapeHtml(city)} tickets go on sale - free</button>
+        <p class="hint" style="margin:10px 0 0">&#9889; Want to be alerted first, also on WhatsApp? <button type="submit" name="priority" value="1" style="background:none;border:0;padding:0;margin:0;width:auto;color:inherit;font:inherit;text-decoration:underline;cursor:pointer">Priority, ${PRIORITY_PRICE_LABEL} once</button> &middot; <button type="submit" name="priority" value="season" style="background:none;border:0;padding:0;margin:0;width:auto;color:inherit;font:inherit;text-decoration:underline;cursor:pointer">${seasonLabel}</button></p>`
     : `<button type="submit" name="priority" value="0">Alert me when ${escapeHtml(city)} tickets go on sale – free</button>`;
   // On sale: both choices lead to the ticket picker, which ends with the same Free / Priority buttons.
   const pickUrl = `/?event=${encodeURIComponent(ev.url)}`;
   const cta = ev.on_sale
     ? `${
         offerPriority
-          ? priorityChoiceHtml(
-              env,
-              "ticket",
-              `<a href="${pickUrl}"><button type="button">Watch - free</button></a>`,
-              `<a href="${pickUrl}"><button type="button">&#9889; Watch first - ${PRIORITY_PRICE_LABEL}</button></a>`,
-              `<a href="${pickUrl}"><button type="button">&#9889; ${seasonLabel}</button></a>`
-            )
+          ? `<p style="margin:0"><a href="${pickUrl}"><button type="button">Watch sold-out ${escapeHtml(city)} tickets - free</button></a></p>
+            <p class="hint" style="margin:10px 0 0">&#9889; Want to be alerted first, also on WhatsApp? Priority, ${PRIORITY_PRICE_LABEL} once. You choose at the next step.</p>`
           : `<p><a href="${pickUrl}"><button type="button">Watch sold-out ${escapeHtml(city)} tickets – free</button></a></p>`
       }
-       <p class="hint">${hasPriority ? "&#9889; You have Priority for this race. " : ""}Next you pick the ticket types you want (Singles, Doubles, Relay, Pro, Spectator...) and we alert you the moment one is available again. Coming to watch? Spectator tickets sell out too. Buying happens on ${official}.</p>`
+       <p class="hint">${hasPriority ? "&#9889; You have Priority for this race. " : ""}We watch the official HYROX shop and email you the moment a sold-out ticket is available again. Next you pick the ticket types. Buying happens on ${official}.</p>`
     : `<form method="POST" action="/watch-sale">
         <input type="hidden" name="event_url" value="${escapeHtml(ev.url)}"><input type="hidden" name="event_title" value="${escapeHtml(ev.title)}">
         <input type="hidden" name="event_date" value="${escapeHtml(ev.event_date || "")}"><input type="hidden" name="nav" value="1">
