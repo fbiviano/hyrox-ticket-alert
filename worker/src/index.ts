@@ -9257,7 +9257,14 @@ function startGroupFor(ev: DirectoryEvent, groups: string[]): string {
   return hits.sort((a, b) => a.length - b.length)[0] || "";
 }
 
-type StartRow = { name: string; nation: string; bib: string; age: string; day: string; wave: string; division: string; idp: string };
+type StartRow = { name: string; nation: string; bib: string; age: string; day: string; wave: string; division: string; idp: string; close?: boolean };
+/** Letters that differ between two words (edit distance), for typed names with a spelling mistake. */
+function editDistance(a: string, b: string): number {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...new Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
 function parseStartRows(html: string, division: string): StartRow[] {
   const rows: StartRow[] = [];
   const text = (s: string) => s.replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&#0?39;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, " ").trim();
@@ -9284,11 +9291,12 @@ function parseStartRows(html: string, division: string): StartRow[] {
 
 /** Everyone on a race's start list matching a typed name ("Anna Peeters" or "Peeters Anna"). */
 async function searchStartList(group: string, typed: string): Promise<StartRow[]> {
-  const words = typed.trim().split(/\s+/).filter(Boolean).slice(0, 5);
+  // The official search ignores upper and lower case and finds "Müller" for "Muller", but not the other way round.
+  const words = typed.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().split(/\s+/).filter(Boolean).slice(0, 5);
   if (!words.length) return [];
   const base = await startListUrl();
   const { events } = await startListFields(group);
-  const run = async (last: string, first: string): Promise<StartRow[]> => {
+  const run = async (last: string, first: string, max = "25"): Promise<StartRow[]> => {
     const out: StartRow[] = [];
     for (let i = 0; i < events.length; i += 8) {
       const part = await Promise.all(
@@ -9301,19 +9309,38 @@ async function searchStartList(group: string, typed: string): Promise<StartRow[]
           fd.set("event", code);
           fd.set("search[name]", last);
           if (first) fd.set("search[firstname]", first);
-          fd.set("num_results", "25");
+          fd.set("num_results", max);
           const resp = await fetch(`${base}?pid=startlist_list&pidp=ranking_nav`, { method: "POST", headers: HEADERS, body: fd });
           return resp.ok ? parseStartRows(await resp.text(), label) : [];
         })
       );
       for (const p of part) out.push(...p);
-      if (out.length >= 40) break;
+      if (out.length >= 40 && max === "25") break;
     }
     return out;
+  };
+  // A spelling mistake: take everyone whose last name starts with the same two letters and keep
+  // the names that are one or two letters away ("Peters" finds "Peeters", "Jon" finds "John").
+  const near = async (last: string, first: string): Promise<StartRow[]> => {
+    const want = plainWord(last);
+    if (want.length < 3) return [];
+    const wantFirst = plainWord(first);
+    const allow = want.length <= 4 ? 1 : 2;
+    return (await run(want.slice(0, 2), "", "100"))
+      .filter((r) => {
+        const [l, f = ""] = r.name.split(",").map((x) => plainWord(x));
+        if (editDistance(l, want) > allow) return false;
+        if (!wantFirst) return true;
+        const f1 = f.split(" ")[0];
+        return f1.startsWith(wantFirst.slice(0, 3)) || editDistance(f1, wantFirst.split(" ")[0]) <= 2;
+      })
+      .map((r) => ({ ...r, close: true }));
   };
   // "First Last" first; if nothing, the other way round ("Last First").
   let rows = await run(words[words.length - 1], words.slice(0, -1).join(" "));
   if (!rows.length && words.length > 1) rows = await run(words[0], words.slice(1).join(" "));
+  if (!rows.length) rows = await near(words[words.length - 1], words.slice(0, -1).join(" "));
+  if (!rows.length && words.length > 1) rows = await near(words[0], words.slice(1).join(" "));
   const seen = new Set<string>();
   return rows.filter((r) => (seen.has(r.idp + r.wave) ? false : (seen.add(r.idp + r.wave), true))).slice(0, 40);
 }
@@ -9345,11 +9372,10 @@ async function ensureStartAlerts(env: Env): Promise<void> {
   ).run();
 }
 
-/** Races someone can look up: running now or starting within six weeks. */
+/** Races someone can look up or set an alert for: running now or still to come. */
 function startFinderRaces(all: DirectoryEvent[]): DirectoryEvent[] {
   const today = todayIso();
-  const until = new Date(Date.now() + 42 * 86400_000).toISOString().slice(0, 10);
-  return all.filter((e) => !!e.event_date && !/youngstars/i.test(e.title) && (e.event_end_date || e.event_date) >= today && e.event_date <= until);
+  return all.filter((e) => !!e.event_date && !/youngstars/i.test(e.title) && (e.event_end_date || e.event_date) >= today);
 }
 
 const START_TITLE = "HYROX start time finder: when does your friend start? Free email alert";
@@ -9392,7 +9418,7 @@ async function handleStartFinderPage(req: Request, env: Env, notice = ""): Promi
         console.error("start list search failed:", e);
       }
       result = rows.length
-        ? `<div class="card"><h2>${rows.length === 1 ? "Found" : `${rows.length} matches`} at ${escapeHtml(raceName)}</h2>
+        ? `<div class="card"><h2>${rows[0].close ? `No exact "${escapeHtml(typed)}" at ${escapeHtml(raceName)}. Did you mean:` : `${rows.length === 1 ? "Found" : `${rows.length} matches`} at ${escapeHtml(raceName)}`}</h2>
           <ul class="status-list">${rows
             .map((r) => {
               const w = waveTimes(r.wave);
@@ -9413,11 +9439,11 @@ async function handleStartFinderPage(req: Request, env: Env, notice = ""): Promi
   ];
   const description = "Type a name and see when your friend starts at HYROX: race day, start time and when to arrive. Free email with the start time and a reminder the day before. No app.";
   const body = `${navBar("/", subscriber, counts.tickets + counts.races, !subscriber, env)}
-    <div class="hero"><h1>When does your friend start at HYROX?</h1><p class="hero-sub">Type the name. See the start time. Get it by email, with a reminder the day before. No app.</p></div>
+    <div class="hero"><h1>When does your friend start at HYROX?</h1><p class="hero-sub">Type the name. See the start time, or set an alert now and get it the moment the start list is out. No app.</p></div>
     ${notice ? `<div class="card"><p><b>${notice}</b></p></div>` : ""}
     <div class="card">
       <form method="get" action="/start-time" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-        <select name="race" required style="flex:1 1 220px;margin:0">${races.length ? "" : `<option value="">No race in the next six weeks</option>`}${races
+        <select name="race" required style="flex:1 1 220px;margin:0">${races.length ? "" : `<option value="">No upcoming race</option>`}${races
           .map((e) => `<option value="${escapeHtml(e.slug || "")}"${e.slug === slug ? " selected" : ""}>${escapeHtml(`${shortRaceName(e.title).name || e.title} · ${day(e.event_date!)}${startGroupFor(e, groups) ? " · start list out" : ""}`)}</option>`)
           .join("")}</select>
         <input type="text" name="name" required minlength="2" maxlength="60" placeholder="First and last name" value="${escapeHtml(typed)}" style="flex:1 1 220px;margin:0">
@@ -9432,7 +9458,7 @@ async function handleStartFinderPage(req: Request, env: Env, notice = ""): Promi
   return page(`${START_TITLE} | RoxRaceAlerts`, body, {}, false, seo);
 }
 
-async function sendStartEmail(env: Env, a: any, kind: "found" | "reminder" | "waiting" | "missing", lines: string[]): Promise<void> {
+async function sendStartEmail(env: Env, a: any, kind: "found" | "reminder" | "waiting" | "missing", lines: string[], picks: string[] = []): Promise<void> {
   const stop = `${env.SITE_URL}/start-time/stop?token=${a.token}`;
   const who = a.athlete || a.query_name;
   const subject = kind === "reminder" ? `Tomorrow: ${who} at ${a.race_name}` : kind === "found" ? `Start time: ${who} at ${a.race_name}` : `We're watching the ${a.race_name} start list for ${who}`;
@@ -9441,7 +9467,7 @@ async function sendStartEmail(env: Env, a: any, kind: "found" | "reminder" | "wa
     kind === "reminder"
       ? `A reminder for tomorrow at ${a.race_name}:`
       : kind === "found"
-        ? `Here is the planned start at ${a.race_name}:`
+        ? picks.length ? `The ${a.race_name} start list has ${lines.length} people matching "${a.query_name}". Which one is your friend? Click the right one and we remind you the day before.` : `Here is the planned start at ${a.race_name}:`
         : kind === "missing"
           ? `"${a.query_name}" is not on the ${a.race_name} start list yet. Athletes who personalise their ticket late are added later, and we email you the moment the name appears.`
           : `The start list for ${a.race_name} is not out yet. HYROX publishes it about 3 days before the race, and we email you the start time for "${a.query_name}" the moment it is there.`;
@@ -9451,8 +9477,8 @@ async function sendStartEmail(env: Env, a: any, kind: "found" | "reminder" | "wa
     env,
     a.email,
     subject,
-    `<p>${escapeHtml(intro)}</p>${lines.length ? `<ul>${lines.map((l) => `<li><b>${escapeHtml(l)}</b></li>`).join("")}</ul>` : ""}${note ? `<p>${escapeHtml(note)}</p><p><a href="${again}">Check the start time again</a></p>` : ""}<p><small>You asked for this on RoxRaceAlerts. <a href="${stop}">Stop these emails</a>.</small></p>`,
-    `${intro}\n\n${lines.map((l) => `- ${l}`).join("\n")}${lines.length ? "\n\n" : ""}${note ? `${note}\n\nCheck again: ${again}\n\n` : ""}Stop these emails: ${stop}`
+    `<p>${escapeHtml(intro)}</p>${lines.length ? `<ul>${lines.map((l, i) => `<li><b>${escapeHtml(l)}</b>${picks[i] ? ` <a href="${picks[i]}">This is my friend</a>` : ""}</li>`).join("")}</ul>` : ""}${note ? `<p>${escapeHtml(note)}</p><p><a href="${again}">Check the start time again</a></p>` : ""}<p><small>You asked for this on RoxRaceAlerts. <a href="${stop}">Stop these emails</a>.</small></p>`,
+    `${intro}\n\n${lines.map((l, i) => `- ${l}${picks[i] ? `\n  This is my friend: ${picks[i]}` : ""}`).join("\n")}${lines.length ? "\n\n" : ""}${note ? `${note}\n\nCheck again: ${again}\n\n` : ""}Stop these emails: ${stop}`
   );
 }
 
@@ -9515,6 +9541,26 @@ async function handleStartStop(req: Request, env: Env): Promise<Response> {
   return handleStartFinderPage(new Request(`${env.SITE_URL}/start-time`, { headers: req.headers }), env, "Stopped. You won't get more emails for that start time.");
 }
 
+/** "This is my friend": fixes one person on an alert that matched several, so the reminder is about them. */
+async function handleStartPick(req: Request, env: Env): Promise<Response> {
+  const q = new URL(req.url).searchParams;
+  const home = new Request(`${env.SITE_URL}/start-time`, { headers: req.headers });
+  await ensureStartAlerts(env);
+  const a = await env.DB.prepare("SELECT * FROM start_alerts WHERE token = ? AND status != 'stopped'").bind(q.get("token") || "").first<any>();
+  if (!a) return handleStartFinderPage(home, env, "That link is no longer valid.");
+  const ev = (await listDirectoryEvents(env)).find((e) => e.slug === a.race_slug);
+  let row: StartRow | undefined;
+  try {
+    const group = ev ? startGroupFor(ev, await startListGroups(env)) : "";
+    row = group ? (await searchStartList(group, a.query_name)).find((r) => r.idp === (q.get("idp") || "")) : undefined;
+  } catch (e) {
+    console.error("start pick failed:", e);
+  }
+  if (!ev || !row) return handleStartFinderPage(home, env, "We couldn't find that person on the start list just now. Please try the link again in a few minutes.");
+  await env.DB.prepare("UPDATE start_alerts SET athlete = ?, detail = ?, idp = ?, race_day = ?, status = 'found' WHERE id = ?").bind(row.name, startRowLine(row), row.idp, raceDayDate(ev, row.day) || null, a.id).run();
+  return handleStartFinderPage(home, env, `Got it: ${escapeHtml(startRowLine(row))}. We remind you the day before.`);
+}
+
 /** Timed job: send start times that have been published since someone asked, the day-before
  * reminders, and delete everything two days after its race. At most once every 30 minutes. */
 async function runStartAlerts(env: Env, force = false): Promise<string> {
@@ -9543,7 +9589,8 @@ async function runStartAlerts(env: Env, force = false): Promise<string> {
       if (!rows.length) continue;
       const one = rows.length === 1 ? rows[0] : null;
       const upd = { ...a, athlete: one?.name || null, detail: one ? startRowLine(one) : null, idp: one?.idp || null, race_day: one ? raceDayDate(ev, one.day) || null : null };
-      await sendStartEmail(env, upd, "found", rows.slice(0, 6).map(startRowLine));
+      const shown = rows.slice(0, 6);
+      await sendStartEmail(env, upd, "found", shown.map(startRowLine), one ? [] : shown.map((r) => `${env.SITE_URL}/start-time/pick?token=${a.token}&idp=${r.idp}`));
       await env.DB.prepare("UPDATE start_alerts SET status = 'found', athlete = ?, detail = ?, idp = ?, race_day = ?, found_at = datetime('now') WHERE id = ?").bind(upd.athlete, upd.detail, upd.idp, upd.race_day, a.id).run();
       found++;
     }
@@ -12463,6 +12510,7 @@ const worker = {
       if (url.pathname === "/start-time" && req.method === "GET") return await handleStartFinderPage(req, env);
       if (url.pathname === "/start-time/alert" && req.method === "POST") return await handleStartAlert(req, env);
       if (url.pathname === "/start-time/stop" && req.method === "GET") return await handleStartStop(req, env);
+      if (url.pathname === "/start-time/pick" && req.method === "GET") return await handleStartPick(req, env);
       if (url.pathname === "/start-time/run" && req.method === "GET" && env.EMAIL_DRY_RUN === "1") return new Response(await runStartAlerts(env, true));
       if (url.pathname === "/hyrox-schedule" && req.method === "GET") return await handleSchedulePage(req, env);
       if ((url.pathname === "/schedule" || url.pathname === "/hyrox-schedule/" || url.pathname === "/hyrox-calendar") && req.method === "GET") return Response.redirect(`${env.SITE_URL}/hyrox-schedule`, 301);
