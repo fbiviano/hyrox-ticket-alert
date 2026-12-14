@@ -9552,6 +9552,13 @@ async function handleStartAlert(req: Request, env: Env): Promise<Response> {
   } catch (e) {
     console.error("start alert email failed:", e);
   }
+  // Tell the admin on Telegram, with counts only (no names).
+  try {
+    const n = await env.DB.prepare("SELECT COUNT(*) AS today, COUNT(DISTINCT email) AS people FROM start_alerts WHERE created_at >= datetime('now', '-1 day')").first<any>();
+    await pingAdmin(env, `🏁 New start alert: ${raceName}${row ? "" : " (waiting for the start list)"}. Last 24h: ${Number(n?.today) || 0} alerts from ${Number(n?.people) || 0} people.`);
+  } catch (e) {
+    console.error("start alert ping failed:", e);
+  }
   return handleStartFinderPage(new Request(`${env.SITE_URL}/start-time?race=${encodeURIComponent(slug)}`, { headers: req.headers }), env, row ? `Done. We emailed ${escapeHtml(row.name)}'s start time to ${escapeHtml(email)}. We email you again the day before, 1 hour before and when they start.` : `Done. We email ${escapeHtml(email)} the moment "${escapeHtml(typed)}" has a start time at ${escapeHtml(raceName)}.`, `<p style="margin:0"><a href="/start-time?race=${encodeURIComponent(slug)}"><button type="button" style="margin:0;width:auto">Add another friend</button></a></p>`);
 }
 
