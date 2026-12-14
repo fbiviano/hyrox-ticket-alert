@@ -720,7 +720,7 @@ body.wide{max-width:980px}
 @media (max-width:1000px){.layout{flex-direction:column}.main-col,.sidebar{flex:1 1 auto;max-width:none;width:100%}}
 </style></head>
 <body${wide ? ' class="wide"' : ""}>${seo.ownH1 ? '<p class="brand">RoxRaceAlerts</p>' : "<h1>RoxRaceAlerts</h1>"}${body}
-<p><small>Independent HYROX ticket-availability alerts. Not affiliated with HYROX or vivenu. &middot; <a href="/about">About</a> &middot; <a href="/hyrox-schedule">Race schedule</a> &middot; <a href="/guides/sold-out-hyrox-tickets">Sold-out tickets</a> &middot; <a href="/guides/hyrox-ticket-sale-dates">Sale dates</a> &middot; <a href="/guides/hyrox-ticket-types">Ticket types</a> &middot; <a href="/guides/hyrox-ticket-prices">Ticket prices</a> &middot; <a href="/guides/hyrox-start-times">Start times</a> &middot; <a href="/guides/hyrox-spectator-tickets">Spectator tickets</a> &middot; <a href="/tickets-back">Tickets that came back</a> &middot; <a href="/supporters">For gyms</a> &middot; <a href="/feedback">Feedback</a> &middot; <a href="${TRUSTPILOT_REVIEW_URL}" target="_blank" rel="noopener">Review us on Trustpilot</a> &middot; <a href="/partners">Partner with us</a> &middot; <a href="/terms">Terms &amp; refunds</a> &middot; <a href="/privacy">Privacy</a> &middot; <a href="mailto:${SUPPORT_EMAIL}">Contact</a></small></p>
+<p><small>Independent HYROX ticket-availability alerts. Not affiliated with HYROX or vivenu. &middot; <a href="/about">About</a> &middot; <a href="/hyrox-schedule">Race schedule</a> &middot; <a href="/guides/sold-out-hyrox-tickets">Sold-out tickets</a> &middot; <a href="/guides/hyrox-ticket-sale-dates">Sale dates</a> &middot; <a href="/guides/hyrox-ticket-types">Ticket types</a> &middot; <a href="/guides/hyrox-ticket-prices">Ticket prices</a> &middot; <a href="/guides/hyrox-start-times">Start times</a> &middot; <a href="/start-time">Start time finder</a> &middot; <a href="/guides/hyrox-spectator-tickets">Spectator tickets</a> &middot; <a href="/tickets-back">Tickets that came back</a> &middot; <a href="/supporters">For gyms</a> &middot; <a href="/feedback">Feedback</a> &middot; <a href="${TRUSTPILOT_REVIEW_URL}" target="_blank" rel="noopener">Review us on Trustpilot</a> &middot; <a href="/partners">Partner with us</a> &middot; <a href="/terms">Terms &amp; refunds</a> &middot; <a href="/privacy">Privacy</a> &middot; <a href="mailto:${SUPPORT_EMAIL}">Contact</a></small></p>
 <style>.email-hint{font-size:0.9rem;color:#9a6700;margin:6px 0}.email-hint button,.email-hint button:hover{background:none;color:#0645ad;border:0;padding:0;margin:0;font-size:inherit;text-decoration:underline;cursor:pointer}</style>
 <script>
 // "Did you mean name@gmail.com?" under any email field that looks mistyped; one tap takes the fix.
@@ -8650,6 +8650,7 @@ async function handleSpectatorPage(req: Request, env: Env, slug: string): Promis
       }
     </div>
     ${quotesHtml}
+    ${startFinderBox(city, slug)}
     <div class="card faq"><h2>HYROX ${escapeHtml(city)} spectator tickets: questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
     ${
       others.length
@@ -8949,6 +8950,7 @@ async function handleRacePage(req: Request, env: Env, slug: string): Promise<Res
     ${spectatorHtml}
     ${guideHtml}
     ${quotesHtml}
+    ${ev.event_date ? startFinderBox(city, slug) : ""}
     <div class="card faq"><h2>HYROX ${escapeHtml(city)} tickets: questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
     ${supportersHtml}
     <div class="card race-links"><h2>Other upcoming HYROX races</h2>
@@ -9378,6 +9380,11 @@ function startFinderRaces(all: DirectoryEvent[]): DirectoryEvent[] {
   return all.filter((e) => !!e.event_date && !/youngstars/i.test(e.title) && (e.event_end_date || e.event_date) >= today);
 }
 
+/** Compact one-row box that opens the start time finder (with a race already chosen on race pages). */
+function startFinderBox(city = "", slug = ""): string {
+  return `<div class="card" style="padding:14px 20px;display:flex;align-items:center;justify-content:space-between;gap:10px 18px;flex-wrap:wrap"><span style="flex:1 1 260px"><b>When does your friend start${city ? ` at HYROX ${escapeHtml(city)}` : ""}?</b> Type the name and get the start time by email. No app.</span><a href="/start-time${slug ? `?race=${encodeURIComponent(slug)}` : ""}"><button type="button" style="margin:0;padding:8px 16px;font-size:0.9rem;width:auto">Find a start time</button></a></div>`;
+}
+
 const START_TITLE = "HYROX start time finder: when does your friend start? Free email alert";
 async function handleStartFinderPage(req: Request, env: Env, notice = ""): Promise<Response> {
   const url = new URL(req.url);
@@ -9451,8 +9458,10 @@ async function handleStartFinderPage(req: Request, env: Env, notice = ""): Promi
       </form>
     </div>
     ${result}
+    ${ARTICLE_CTA_SLIM}
     <div class="card faq"><h2>Questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
-    <div class="card race-links"><h2>More</h2><a href="/guides/hyrox-start-times">HYROX start times: when they come out and where to find yours</a><a href="/guides/hyrox-spectator-tickets">HYROX spectator tickets</a></div>`;
+    <div class="card race-links"><h2>More</h2><a href="/guides/hyrox-start-times">HYROX start times: when they come out and where to find yours</a><a href="/guides/hyrox-spectator-tickets">HYROX spectator tickets</a></div>
+    ${ARTICLE_CTA}`;
   const seo = articleSeo(env, "/start-time", START_TITLE, description, faq);
   if (slug || typed) seo.canonical = `${env.SITE_URL}/start-time`;
   return page(`${START_TITLE} | RoxRaceAlerts`, body, {}, false, seo);
@@ -9486,8 +9495,8 @@ async function sendStartEmail(env: Env, a: any, kind: "found" | "reminder" | "wa
     env,
     a.email,
     subject,
-    `<p>${escapeHtml(intro)}</p>${lines.length ? `<ul>${lines.map((l, i) => `<li><b>${escapeHtml(l)}</b>${picks[i] ? ` <a href="${picks[i]}">This is my friend</a>` : ""}</li>`).join("")}</ul>` : ""}${note ? `<p>${escapeHtml(note)}</p>` : ""}${offHtml}<p><small>You asked for this on RoxRaceAlerts. <a href="${stop}">Stop these emails</a>.</small></p>`,
-    `${intro}\n\n${lines.map((l, i) => `- ${l}${picks[i] ? `\n  This is my friend: ${picks[i]}` : ""}`).join("\n")}${lines.length ? "\n\n" : ""}${note ? `${note}\n\n` : ""}${offText}Stop these emails: ${stop}`
+    `<p>${escapeHtml(intro)}</p>${lines.length ? `<ul>${lines.map((l, i) => `<li><b>${escapeHtml(l)}</b>${picks[i] ? ` <a href="${picks[i]}">This is my friend</a>` : ""}</li>`).join("")}</ul>` : ""}${note ? `<p>${escapeHtml(note)}</p>` : ""}${offHtml}<p>Want to race the next one? <a href="${env.SITE_URL}/">Get a free alert when HYROX tickets go on sale</a>.</p><p><small>You asked for this on RoxRaceAlerts. <a href="${stop}">Stop these emails</a>.</small></p>`,
+    `${intro}\n\n${lines.map((l, i) => `- ${l}${picks[i] ? `\n  This is my friend: ${picks[i]}` : ""}`).join("\n")}${lines.length ? "\n\n" : ""}${note ? `${note}\n\n` : ""}${offText}Want to race the next one? Get a free alert when HYROX tickets go on sale: ${env.SITE_URL}/\n\nStop these emails: ${stop}`
   );
 }
 
@@ -10095,6 +10104,7 @@ async function handleGuidePage(req: Request, env: Env, slug: string): Promise<Re
         : ""
     }
     ${await athleteQuotesHtml(env)}
+    ${startFinderBox()}
     <div class="card faq"><h2>Questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
     <div class="card race-links"><h2>Spectator tickets by race</h2>
       <p class="hint">Races with tickets on sale now. Each page shows whether spectator tickets are available and lets you set an alert.</p>
