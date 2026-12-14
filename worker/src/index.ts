@@ -9647,6 +9647,70 @@ async function runStartNowAlerts(env: Env, now = Date.now()): Promise<string> {
   return `hour ${hour}, start ${start}`;
 }
 
+/** One-time email to the people watching spectator tickets of one race: "set a start alert for your
+ * friend" (text approved by Francesco 2026-12-14). Switched on per race by a kv_meta row
+ * 'start_promo' = {"event": "<subscriptions.event_name>", "slug": "vancouver", "city": "Vancouver",
+ * "dates": "17 to 20 December"}; 'start_promo_sample' with the same value sends one copy to the
+ * admin address only. Once per person and race (start_promo_sent); switches itself off when done. */
+function startPromoContent(env: Env, s: any, p: { slug: string; city: string; dates: string }): { subject: string; html: string; text: string } {
+  const link = `${env.SITE_URL}/start-time?race=${encodeURIComponent(p.slug)}`;
+  const unsub = `${env.SITE_URL}/unsubscribe?token=${s.unsubscribe_token}`;
+  const p1 = `You're watching spectator tickets for HYROX ${p.city} (${p.dates}), so you're probably coming to cheer someone on.`;
+  const p2 = "Set an alert for your friend's start time, so you know when they start and don't miss it. Type their name and we email you before they go.";
+  const p3 = "Watching more than one friend? Add them all.";
+  return {
+    subject: `Don't miss your friend's start at HYROX ${p.city}`,
+    html: `<p>${escapeHtml(p1)}</p><p>${escapeHtml(p2)}</p><p>${escapeHtml(p3)}</p><p><a href="${link}" style="display:inline-block;background:#111;color:#fff;font-weight:bold;padding:10px 16px;border-radius:8px;text-decoration:none">Set a start alert</a></p><p>Free, no app.</p><p>Francesco<br>RoxRaceAlerts</p><p><small><a href="${unsub}">Unsubscribe</a></small></p>`,
+    text: `${p1}\n\n${p2}\n\n${p3}\n\nSet a start alert: ${link}\n\nFree, no app.\n\nFrancesco\nRoxRaceAlerts\n\nUnsubscribe: ${unsub}`,
+  };
+}
+async function sendStartPromoEmails(env: Env): Promise<string> {
+  const opts = { fromName: "Francesco from RoxRaceAlerts", replyTo: SUPPORT_EMAIL };
+  const sample = await env.DB.prepare("SELECT value FROM kv_meta WHERE key = 'start_promo_sample'").first<any>();
+  if (sample?.value) {
+    await env.DB.prepare("DELETE FROM kv_meta WHERE key = 'start_promo_sample'").run();
+    const admin = env.ADMIN_EMAIL ? await env.DB.prepare("SELECT * FROM subscribers WHERE lower(email) = lower(?)").bind(env.ADMIN_EMAIL).first<any>() : null;
+    if (admin) {
+      const c = startPromoContent(env, admin, JSON.parse(sample.value));
+      await sendEmail(env, admin.email, c.subject, c.html, c.text, opts);
+      return "sample sent";
+    }
+    return "no admin subscriber";
+  }
+  const row = await env.DB.prepare("SELECT value FROM kv_meta WHERE key = 'start_promo'").first<any>();
+  if (!row?.value || row.value === "off") return "off";
+  const p = JSON.parse(row.value) as { event: string; slug: string; city: string; dates: string };
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS start_promo_sent (subscriber_id INTEGER NOT NULL, event_name TEXT NOT NULL, sent_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (subscriber_id, event_name))").run();
+  const { results } = await env.DB.prepare(
+    `SELECT s.* FROM subscribers s WHERE s.verified = 1
+       AND EXISTS(SELECT 1 FROM subscriptions x WHERE x.subscriber_id = s.id AND x.event_name = ?1 AND x.purchased_at IS NULL AND upper(x.ticket_name) LIKE '%SPECTATOR%')
+       AND NOT EXISTS(SELECT 1 FROM start_promo_sent ps WHERE ps.subscriber_id = s.id AND ps.event_name = ?1)
+     ORDER BY s.id LIMIT 10`
+  )
+    .bind(p.event)
+    .all<any>();
+  if (!results?.length) {
+    await env.DB.prepare("INSERT OR REPLACE INTO kv_meta (key, value) VALUES ('start_promo', 'off')").run();
+    const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM start_promo_sent WHERE event_name = ?").bind(p.event).first<any>();
+    await pingAdmin(env, `📨 Start alert email for HYROX ${p.city} finished: sent to ${Number(n?.n) || 0} people.`);
+    return "finished";
+  }
+  let sent = 0;
+  for (const s of results) {
+    const claim = await env.DB.prepare("INSERT OR IGNORE INTO start_promo_sent (subscriber_id, event_name) VALUES (?, ?)").bind(s.id, p.event).run();
+    if (!claim.meta.changes) continue;
+    try {
+      const c = startPromoContent(env, s, p);
+      await sendEmail(env, s.email, c.subject, c.html, c.text, opts);
+      sent++;
+    } catch (e) {
+      console.error(`start promo email to ${s.email} failed:`, e); // in email_log; not retried
+    }
+    await pause(600);
+  }
+  return `sent ${sent}`;
+}
+
 /** Timed job: send start times that have been published since someone asked, the day-before
  * reminders, and delete everything two days after its race. At most once every 30 minutes. */
 async function runStartAlerts(env: Env, force = false, now?: number): Promise<string> {
@@ -12446,6 +12510,7 @@ async function runFrequentChecks(env: Env): Promise<void> {
     sendCrowdEmails(env),
     runInstagramPlan(env),
     runStartAlerts(env),
+    sendStartPromoEmails(env),
     submitIndexNow(env),
     runSeoChecks(env),
   ]);
@@ -12599,6 +12664,7 @@ const worker = {
       if (url.pathname === "/start-time/alert" && req.method === "POST") return await handleStartAlert(req, env);
       if (url.pathname === "/start-time/stop" && req.method === "GET") return await handleStartStop(req, env);
       if (url.pathname === "/start-time/pick" && req.method === "GET") return await handleStartPick(req, env);
+      if (url.pathname === "/start-time/promo-run" && req.method === "GET" && env.EMAIL_DRY_RUN === "1") return new Response(await sendStartPromoEmails(env));
       if (url.pathname === "/start-time/run" && req.method === "GET" && env.EMAIL_DRY_RUN === "1") return new Response(await runStartAlerts(env, true, url.searchParams.get("now") ? Date.parse(url.searchParams.get("now")!) : undefined));
       if (url.pathname === "/hyrox-schedule" && req.method === "GET") return await handleSchedulePage(req, env);
       if ((url.pathname === "/schedule" || url.pathname === "/hyrox-schedule/" || url.pathname === "/hyrox-calendar") && req.method === "GET") return Response.redirect(`${env.SITE_URL}/hyrox-schedule`, 301);
