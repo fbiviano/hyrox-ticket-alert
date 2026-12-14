@@ -8951,16 +8951,16 @@ async function handleRacePage(req: Request, env: Env, slug: string): Promise<Res
     ${infoHtml}
     ${ticketsHtml}
     ${spectatorHtml}
+    ${guideHtml}
+    ${quotesHtml}
     <div class="card faq"><h2>HYROX ${escapeHtml(city)} tickets: questions</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
-    ${foldCard(guideHtml)}
-    ${foldCard(quotesHtml)}
-    ${foldCard(supportersHtml)}
-    <details class="card race-links fold"><summary><h2>Other upcoming HYROX races</h2></summary>
+    ${supportersHtml}
+    <div class="card race-links"><h2>Other upcoming HYROX races</h2>
       ${others.map((o) => `<a href="/hyrox/${o.slug}">HYROX ${escapeHtml(shortRaceName(o.title).city)}${o.event_date ? ` (${escapeHtml(o.event_date)})` : ""}</a>`).join("")}
       ${countryLineHtml(ev, racesByCountry(events, past))}
       <p><a href="/">All ${events.length} upcoming HYROX races</a></p>
-    </details>
-    ${foldCard(pastRaceLinksHtml(past))}${foldCard(countryLinksHtml(racesByCountry(events, past)))}`,
+    </div>
+    ${raceFooterLinksHtml(events, past)}`,
     {},
     false,
     seo
