@@ -9580,8 +9580,8 @@ async function handleStartAlert(req: Request, env: Env): Promise<Response> {
   }
   // Tell the admin on Telegram, with counts only (no names).
   try {
-    const n = await env.DB.prepare("SELECT COUNT(*) AS today, COUNT(DISTINCT email) AS people FROM start_alerts WHERE created_at >= datetime('now', '-1 day')").first<any>();
-    await pingAdmin(env, `🏁 New start alert: ${raceName}${row ? "" : " (waiting for the start list)"}. Last 24h: ${Number(n?.today) || 0} alerts from ${Number(n?.people) || 0} people.`);
+    const n = await env.DB.prepare("SELECT COUNT(*) AS total FROM start_alerts").first<any>();
+    await pingAdmin(env, `👀 FOLLOW A FRIEND: someone set a start-time alert for a friend racing at ${raceName}${row ? "" : " (start list not out yet)"}. Total so far: ${Number(n?.total) || 0}.`);
   } catch (e) {
     console.error("start alert ping failed:", e);
   }
