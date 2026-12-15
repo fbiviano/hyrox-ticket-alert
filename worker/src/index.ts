@@ -9385,6 +9385,28 @@ function startFinderRaces(all: DirectoryEvent[]): DirectoryEvent[] {
 }
 
 const START_TITLE = "HYROX start time finder: when does your friend start? Free email alert";
+/** /start-time?u=<token> from our own emails: signs the person in (same token and cookie as the
+ * My alerts links) and forwards to the clean address, so the token does not stay in the URL. */
+async function startFinderFromEmail(url: URL, env: Env): Promise<Response> {
+  const token = url.searchParams.get("u") || "";
+  const known = await env.DB.prepare("SELECT 1 FROM subscribers WHERE unsubscribe_token = ?").bind(token).first();
+  const race = url.searchParams.get("race");
+  const headers: Record<string, string> = { Location: `${env.SITE_URL}/start-time${race ? `?race=${encodeURIComponent(race)}` : ""}`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
+  if (known) headers["Set-Cookie"] = sessionCookieHeader(token);
+  return new Response(null, { status: 303, headers });
+}
+
+/** Searches per day, race and outcome. Numbers only: never the typed name or who searched. */
+async function countStartSearch(req: Request, env: Env, raceSlug: string, outcome: "found" | "close" | "none" | "not_out" | "error"): Promise<void> {
+  if (isBot(req)) return;
+  try {
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS start_searches (day TEXT NOT NULL, race_slug TEXT NOT NULL, outcome TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, race_slug, outcome))").run();
+    await env.DB.prepare("INSERT INTO start_searches (day, race_slug, outcome, n) VALUES (date('now'), ?, ?, 1) ON CONFLICT (day, race_slug, outcome) DO UPDATE SET n = n + 1").bind(raceSlug, outcome).run();
+  } catch (e) {
+    console.error("start search count failed:", e);
+  }
+}
+
 async function handleStartFinderPage(req: Request, env: Env, notice = "", noticeExtra = ""): Promise<Response> {
   const url = new URL(req.url);
   const subscriber = await getSessionSubscriber(req, env);
@@ -9411,6 +9433,7 @@ async function handleStartFinderPage(req: Request, env: Env, notice = "", notice
     const waitForm = (label: string) =>
       `<form method="post" action="/start-time/alert" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px">${hidden}${emailField}<button type="submit" style="margin:0;width:auto">${label}</button></form>
        <p class="consent">One email with the start time when it is published, then reminders the day before, 1 hour before and when they start. We delete the name two days after the race.</p>`;
+    if (!notice && (listError || !group)) await countStartSearch(req, env, ev.slug || "", listError ? "error" : "not_out");
     if (listError) {
       result = `<div class="card"><h2>We couldn't reach the start list just now</h2><p>The official HYROX start list did not answer. Leave your email and we send you ${escapeHtml(typed)}'s start time as soon as we can read it.</p>${waitForm("Email me the start time")}</div>`;
     } else if (!group) {
@@ -9418,11 +9441,14 @@ async function handleStartFinderPage(req: Request, env: Env, notice = "", notice
       result = `<div class="card"><h2>The ${escapeHtml(raceName)} start list is not out yet</h2><p>HYROX publishes start times about 3 days before a race${due ? `, so around ${escapeHtml(due)}` : ""}. Leave your email and we send you ${escapeHtml(typed)}'s start time the moment it is published.</p>${waitForm("Email me when it's out")}</div>`;
     } else {
       let rows: StartRow[] = [];
+      let failed = false;
       try {
         rows = await searchStartList(group, typed);
       } catch (e) {
+        failed = true;
         console.error("start list search failed:", e);
       }
+      if (!notice) await countStartSearch(req, env, ev.slug || "", failed ? "error" : !rows.length ? "none" : rows[0].close ? "close" : "found");
       result = rows.length
         ? `<div class="card"><h2>${rows[0].close ? `No exact "${escapeHtml(typed)}" at ${escapeHtml(raceName)}. Did you mean:` : `${rows.length === 1 ? "Found" : `${rows.length} matches`} at ${escapeHtml(raceName)}`}</h2>
           <ul class="status-list">${rows
@@ -9660,7 +9686,7 @@ async function runStartNowAlerts(env: Env, now = Date.now()): Promise<string> {
  * "dates": "17 to 20 December"}; 'start_promo_sample' with the same value sends one copy to the
  * admin address only. Once per person and race (start_promo_sent); switches itself off when done. */
 function startPromoContent(env: Env, s: any, p: { slug: string; city: string; dates: string }): { subject: string; html: string; text: string } {
-  const link = `${env.SITE_URL}/start-time?race=${encodeURIComponent(p.slug)}`;
+  const link = `${env.SITE_URL}/start-time?race=${encodeURIComponent(p.slug)}&u=${s.unsubscribe_token}`;
   const unsub = `${env.SITE_URL}/unsubscribe?token=${s.unsubscribe_token}`;
   const p1 = `You're watching spectator tickets for HYROX ${p.city} (${p.dates}), so you're probably coming to cheer someone on.`;
   const p2 = "Set an alert for your friend's start time, so you know when they start and don't miss it. Type their name and we email you before they go.";
@@ -12758,6 +12784,7 @@ const worker = {
       if ((url.pathname === "/hyrox" || url.pathname === "/hyrox/") && req.method === "GET") return Response.redirect(`${env.SITE_URL}/`, 301);
       const yearPage = url.pathname.match(/^\/hyrox-(20\d\d)\/?$/);
       if (yearPage && req.method === "GET") return Number(yearPage[1]) === focusYear() ? await handleYearPage(req, env, focusYear()) : Response.redirect(`${env.SITE_URL}/hyrox-schedule`, 302);
+      if (url.pathname === "/start-time" && req.method === "GET" && url.searchParams.has("u")) return await startFinderFromEmail(url, env);
       if (url.pathname === "/start-time" && req.method === "GET") return await handleStartFinderPage(req, env);
       if (url.pathname === "/start-time/alert" && req.method === "POST") return await handleStartAlert(req, env);
       if (url.pathname === "/start-time/stop" && req.method === "GET") return await handleStartStop(req, env);
