@@ -10418,16 +10418,22 @@ function spectatorGuideAlternates(env: Env): [string, string][] {
 // only the races of the region, in the local language. Each race links to its (English) race page,
 // where the alert is set.
 // ---------------------------------------------------------------------------
-type CalendarLang = "de" | "nl";
-const LOCAL_CALENDAR_PATHS: Record<CalendarLang, string> = { de: "/de/hyrox-termine-2027", nl: "/nl/hyrox-kalender-2027" };
-const LOCAL_CALENDAR_COUNTRIES: Record<CalendarLang, string[]> = { de: ["germany", "austria", "switzerland"], nl: ["netherlands", "belgium"] };
+type CalendarLang = "de" | "nl" | "fr" | "it" | "pl";
+const LOCAL_CALENDAR_PATHS: Record<CalendarLang, string> = { de: "/de/hyrox-termine-2027", nl: "/nl/hyrox-kalender-2027", fr: "/fr/hyrox-calendrier-2027", it: "/it/hyrox-calendario-2027", pl: "/pl/hyrox-kalendarz-2027" };
+const LOCAL_CALENDAR_COUNTRIES: Record<CalendarLang, string[]> = { de: ["germany", "austria", "switzerland"], nl: ["netherlands", "belgium"], fr: ["france"], it: ["italy"], pl: ["poland"] };
 const LOCAL_CALENDAR_CITY: Record<CalendarLang, Record<string, string>> = {
   de: { Cologne: "Köln", Munich: "München", Vienna: "Wien", Zurich: "Zürich", Dusseldorf: "Düsseldorf", Nuremberg: "Nürnberg", Hanover: "Hannover", Geneva: "Genf" },
   nl: { Ghent: "Gent", Brussels: "Brussel", Antwerp: "Antwerpen", "The Hague": "Den Haag" },
+  fr: {},
+  it: { Rome: "Roma", Milan: "Milano", Turin: "Torino", Florence: "Firenze", Naples: "Napoli", Venice: "Venezia" },
+  pl: { Warsaw: "Warszawa", Gdansk: "Gdańsk", Poznan: "Poznań", Krakow: "Kraków", Wroclaw: "Wrocław", Lodz: "Łódź" },
 };
 const LOCAL_CALENDAR_COUNTRY_NAME: Record<CalendarLang, Record<string, string>> = {
   de: { germany: "Deutschland", austria: "Österreich", switzerland: "Schweiz" },
   nl: { netherlands: "Nederland", belgium: "België" },
+  fr: { france: "France" },
+  it: { italy: "Italia" },
+  pl: { poland: "Polska" },
 };
 
 async function handleLocalCalendar(req: Request, env: Env, lang: CalendarLang): Promise<Response> {
@@ -10435,7 +10441,7 @@ async function handleLocalCalendar(req: Request, env: Env, lang: CalendarLang): 
   const counts = subscriber ? await getWatchCounts(subscriber.id, env) : { tickets: 0, races: 0 };
   const all = await listDirectoryEvents(env);
   const past = await listPastRaces(env, all);
-  const locale = lang === "de" ? "de-DE" : "nl-NL";
+  const locale = ({ de: "de-DE", nl: "nl-NL", fr: "fr-FR", it: "it-IT", pl: "pl-PL" } as const)[lang];
   const regions = LOCAL_CALENDAR_COUNTRIES[lang];
   const countryKey = (ev: DirectoryEvent) => countryOfCity(citySlug(ev.title)) || "";
   const inRegion = (ev: DirectoryEvent) => regions.includes(countryKey(ev)) && !/youngstars|world championships/i.test(ev.title);
@@ -10447,7 +10453,7 @@ async function handleLocalCalendar(req: Request, env: Env, lang: CalendarLang): 
     if (!end) return fmt(ev.event_date!, { day: "numeric", month: "long", year: "numeric" });
     const sameMonth = end.slice(0, 7) === ev.event_date!.slice(0, 7);
     const from = lang === "de" ? fmt(ev.event_date!, sameMonth ? { day: "numeric" } : { day: "numeric", month: "long" }) + (sameMonth ? "." : "") : fmt(ev.event_date!, sameMonth ? { day: "numeric" } : { day: "numeric", month: "long" });
-    return `${from}${lang === "de" ? "–" : " t/m "}${fmt(end, { day: "numeric", month: "long", year: "numeric" })}`;
+    return `${from}${({ de: "–", nl: " t/m ", fr: " au ", it: "–", pl: "–" } as const)[lang]}${fmt(end, { day: "numeric", month: "long", year: "numeric" })}`;
   };
   const city = (ev: DirectoryEvent) => {
     const c = shortRaceName(ev.title).city;
@@ -10463,9 +10469,8 @@ async function handleLocalCalendar(req: Request, env: Env, lang: CalendarLang): 
       return "";
     }
   };
-  const t =
-    lang === "de"
-      ? {
+  const T = {
+      de: {
           title: "HYROX Termine 2027: alle Rennen in Deutschland, Österreich und der Schweiz",
           h1: "HYROX Termine 2027 in Deutschland, Österreich und der Schweiz",
           sub: (n: number, s: number) => `${n} Rennen mit Termin, ${s} davon mit Tickets im Verkauf. Dazu: wann der Ticketverkauf startet und welche Städte noch keinen neuen Termin haben.`,
@@ -10484,8 +10489,8 @@ async function handleLocalCalendar(req: Request, env: Env, lang: CalendarLang): 
           faqTitle: "HYROX Termine: Fragen",
           englishNote: "Die Seiten der einzelnen Rennen sind auf Englisch.",
           links: `Alle Rennen weltweit: <a href="/hyrox-2027" hreflang="en">HYROX 2027</a> &middot; <a href="/hyrox/germany">Deutschland</a> &middot; <a href="/hyrox/switzerland">Schweiz</a> &middot; <a href="/hyrox/austria">Österreich</a>`,
-        }
-      : {
+        },
+      nl: {
           title: "HYROX kalender 2027: alle wedstrijden in Nederland en België",
           h1: "HYROX kalender 2027: wedstrijden in Nederland en België",
           sub: (n: number, s: number) => `${n} wedstrijden met een datum, waarvan ${s} met tickets in de verkoop. Plus: wanneer de ticketverkoop start en welke steden nog geen nieuwe datum hebben.`,
@@ -10504,7 +10509,69 @@ async function handleLocalCalendar(req: Request, env: Env, lang: CalendarLang): 
           faqTitle: "HYROX kalender: vragen",
           englishNote: "De pagina's per wedstrijd zijn in het Engels.",
           links: `Alle wedstrijden wereldwijd: <a href="/hyrox-2027" hreflang="en">HYROX 2027</a> &middot; <a href="/hyrox/netherlands">Nederland</a> &middot; <a href="/hyrox/belgium">België</a>`,
-        };
+        },
+      fr: {
+          title: "Calendrier HYROX 2027 : toutes les courses en France, dates et billets",
+          h1: "Calendrier HYROX 2027 : les courses en France",
+          sub: (n: number, s: number) => `${n} courses avec une date, dont ${s} avec des billets en vente. Et aussi : quand la billetterie ouvre et quelles villes n'ont pas encore de nouvelle date.`,
+          description: (n: number) => `Le calendrier HYROX 2027 en France : ${n} courses avec date, lieu et statut des billets. E-mail gratuit dès l'ouverture de la billetterie.`,
+          month: "HYROX",
+          on: "Billets en vente",
+          pre: "Prévente en cours",
+          soon: (d: string) => `Ouverture le ${d}`,
+          off: "Pas encore en vente",
+          ctaText: "<b>Ne rate pas l'ouverture de la billetterie.</b> E-mail gratuit dès que ta course est en vente ou que des billets épuisés reviennent.",
+          ctaButton: "Alerte gratuite",
+          waitingTitle: "Pas encore de nouvelle date",
+          waitingHint: "Ces villes ont déjà accueilli HYROX mais n'ont pas encore de nouvelle date. Ouvre la ville et reçois un e-mail gratuit dès qu'elle est annoncée.",
+          last: "Dernière course",
+          notAnnounced: "Pas de date",
+          faqTitle: "Calendrier HYROX : questions",
+          englishNote: "Les pages de chaque course sont en anglais.",
+          links: `Toutes les courses dans le monde : <a href="/hyrox-2027" hreflang="en">HYROX 2027</a> &middot; <a href="/hyrox/france">France</a> &middot; <a href="/fr/billets-spectateur-hyrox">Billets spectateur HYROX</a>`,
+        },
+      it: {
+          title: "Gare HYROX 2027 in Italia: calendario, date e biglietti",
+          h1: "Calendario HYROX 2027: le gare in Italia",
+          sub: (n: number, s: number) => `${n} gare con una data, ${s} con i biglietti in vendita. In più: quando aprono le vendite e quali città non hanno ancora una nuova data.`,
+          description: (n: number) => `Il calendario delle gare HYROX 2027 in Italia: ${n} gare con data, luogo e stato dei biglietti. Email gratuita appena aprono le vendite.`,
+          month: "HYROX",
+          on: "Biglietti in vendita",
+          pre: "Prevendita in corso",
+          soon: (d: string) => `Vendite dal ${d}`,
+          off: "Non ancora in vendita",
+          ctaText: "<b>Non perdere l'apertura delle vendite.</b> Email gratuita appena la tua gara va in vendita o tornano biglietti esauriti.",
+          ctaButton: "Avviso gratuito",
+          waitingTitle: "Ancora nessuna nuova data",
+          waitingHint: "Queste città hanno già ospitato HYROX ma non hanno ancora una nuova data. Apri la città e ricevi un'email gratuita appena viene annunciata.",
+          last: "Ultima gara",
+          notAnnounced: "Nessuna data",
+          faqTitle: "Calendario HYROX: domande",
+          englishNote: "Le pagine delle singole gare sono in inglese.",
+          links: `Tutte le gare nel mondo: <a href="/hyrox-2027" hreflang="en">HYROX 2027</a> &middot; <a href="/hyrox/italy">Italia</a> &middot; <a href="/it/biglietti-spettatori-hyrox">Biglietti spettatori HYROX</a>`,
+        },
+      pl: {
+          title: "Zawody HYROX 2027 w Polsce: kalendarz, terminy i bilety",
+          h1: "Kalendarz HYROX 2027: zawody w Polsce",
+          sub: (n: number, s: number) => `Zawody z datą: ${n}, z biletami w sprzedaży: ${s}. Do tego: kiedy rusza sprzedaż i które miasta nie mają jeszcze nowego terminu.`,
+          description: (n: number) => `Kalendarz zawodów HYROX 2027 w Polsce (${n}): data, miejsce i status biletów. Darmowy e-mail, gdy rusza sprzedaż biletów.`,
+          month: "HYROX",
+          on: "Bilety w sprzedaży",
+          pre: "Przedsprzedaż trwa",
+          soon: (d: string) => `Sprzedaż od ${d}`,
+          off: "Jeszcze nie w sprzedaży",
+          ctaText: "<b>Nie przegap startu sprzedaży.</b> Darmowy e-mail, gdy Twoje zawody trafią do sprzedaży albo wrócą wyprzedane bilety.",
+          ctaButton: "Darmowe powiadomienie",
+          waitingTitle: "Jeszcze bez nowego terminu",
+          waitingHint: "W tych miastach odbył się już HYROX, ale nie ma jeszcze nowego terminu. Otwórz miasto i dostań darmowy e-mail, gdy termin zostanie ogłoszony.",
+          last: "Ostatnio",
+          notAnnounced: "Brak terminu",
+          faqTitle: "Kalendarz HYROX: pytania",
+          englishNote: "Strony poszczególnych zawodów są po angielsku.",
+          links: `Wszystkie zawody na świecie: <a href="/hyrox-2027" hreflang="en">HYROX 2027</a> &middot; <a href="/hyrox/poland">Polska</a>`,
+        },
+    };
+  const t = T[lang];
   const status = (ev: DirectoryEvent) =>
     ev.on_sale ? { badge: t.on, cls: "on" } : ev.presale_is_live ? { badge: t.pre, cls: "on" } : ev.presale_live_at && saleAt(ev) ? { badge: t.soon(saleAt(ev)), cls: "soon" } : { badge: t.off, cls: "off" };
   const where = (ev: DirectoryEvent) => `<a href="/hyrox/${ev.slug}"><b>HYROX ${escapeHtml(city(ev))}</b></a>${country(ev) ? `, ${escapeHtml(country(ev))}` : ""}`;
@@ -10535,9 +10602,8 @@ async function handleLocalCalendar(req: Request, env: Env, lang: CalendarLang): 
   const onSale = races.filter((e) => e.on_sale).length;
   const announced = races.filter((e) => !e.on_sale && !e.presale_is_live && e.presale_live_at && saleAt(e));
   const list = races.map((e) => `${city(e)} (${dates(e)})`).join(", ");
-  const faq: [string, string][] =
-    lang === "de"
-      ? [
+  const FAQ: Record<CalendarLang, () => [string, string][]> = {
+      de: () => [
           [
             "Welche HYROX Termine gibt es 2027 in Deutschland, Österreich und der Schweiz?",
             races.length
@@ -10564,8 +10630,8 @@ async function handleLocalCalendar(req: Request, env: Env, lang: CalendarLang): 
             "Ist das der offizielle HYROX Kalender?",
             "Nein. RoxRaceAlerts ist ein unabhängiger Benachrichtigungsdienst, gebaut von einem HYROX Athleten. Termine und Orte kommen von den offiziellen Seiten auf hyrox.com; Tickets gibt es nur im offiziellen Shop.",
           ],
-        ]
-      : [
+        ],
+      nl: () => [
           [
             "Welke HYROX wedstrijden zijn er in 2027 in Nederland en België?",
             races.length
@@ -10592,7 +10658,93 @@ async function handleLocalCalendar(req: Request, env: Env, lang: CalendarLang): 
             "Is dit de officiële HYROX kalender?",
             "Nee. RoxRaceAlerts is een onafhankelijke meldingsdienst, gebouwd door een HYROX atleet. Data en locaties komen van de officiële pagina's op hyrox.com; tickets koop je alleen in de officiële shop.",
           ],
-        ];
+        ],
+      fr: () => [
+          [
+            "Quelles sont les courses HYROX en France en 2027 ?",
+            races.length
+              ? `Le calendrier officiel compte pour l'instant ${races.length} courses : ${list}. La liste suit hyrox.com et se met à jour toute seule.`
+              : "Aucune course HYROX à venir en France n'est sur hyrox.com pour le moment. La liste se met à jour toute seule dès qu'une nouvelle date apparaît.",
+          ],
+          [
+            "Quand sortent les nouvelles dates HYROX ?",
+            `HYROX annonce ses nouvelles courses au fil de l'année, pas toutes en même temps.${waiting.length ? ` ${waiting.length} villes n'ont pas encore de nouvelle date, par exemple ${waiting.slice(0, 6).map(city).join(", ")}.` : ""} Sur la page de chaque ville, tu peux recevoir un e-mail gratuit dès que la prochaine date est annoncée.`,
+          ],
+          [
+            "Quand ouvre la billetterie ?",
+            `Chaque course a sa propre date d'ouverture, souvent avec une prévente avant. ${onSale} des ${races.length} courses ont des billets en vente.${announced.length ? ` Annoncé : ${announced.map((e) => `${city(e)} le ${saleAt(e)}`).join("; ")}.` : ""} Avec une alerte gratuite, tu reçois un e-mail dès que ta course est en vente.`,
+          ],
+          [
+            "Combien coûte un billet HYROX ?",
+            "Le prix dépend de la course, de la catégorie (individuel, doubles, relais) et de la phase de vente, et il n'est affiché que sur la billetterie officielle HYROX. Chaque page de course ici a le lien direct.",
+          ],
+          [
+            "Y a-t-il des billets spectateur ?",
+            "Oui, la plupart des courses vendent des billets spectateur par jour, uniquement sur la billetterie officielle. Sur les grandes courses ils partent vite, surtout le week-end. Sur la page de chaque course tu vois s'il en reste, et tu peux recevoir un e-mail quand ils reviennent.",
+          ],
+          [
+            "Est-ce le calendrier officiel HYROX ?",
+            "Non. RoxRaceAlerts est un service d'alertes indépendant, créé par un athlète HYROX. Les dates et les lieux viennent des pages officielles sur hyrox.com ; les billets se vendent uniquement sur la billetterie officielle.",
+          ],
+        ],
+      it: () => [
+          [
+            "Quali gare HYROX ci sono in Italia nel 2027?",
+            races.length
+              ? `Sul calendario ufficiale ci sono per ora ${races.length} gare: ${list}. La lista segue hyrox.com e si aggiorna da sola.`
+              : "Al momento su hyrox.com non c'è nessuna gara HYROX in Italia in arrivo. La lista si aggiorna da sola appena compare una nuova data.",
+          ],
+          [
+            "Quando escono le nuove date HYROX?",
+            `HYROX annuncia le nuove gare durante l'anno, non tutte insieme.${waiting.length ? ` ${waiting.length} città non hanno ancora una nuova data, per esempio ${waiting.slice(0, 6).map(city).join(", ")}.` : ""} Sulla pagina di ogni città puoi ricevere un'email gratuita appena la prossima data viene annunciata.`,
+          ],
+          [
+            "Quando aprono le vendite dei biglietti?",
+            `Ogni gara ha la sua data di apertura, spesso con una prevendita prima. ${onSale} delle ${races.length} gare hanno i biglietti in vendita.${announced.length ? ` Annunciate: ${announced.map((e) => `${city(e)} dal ${saleAt(e)}`).join("; ")}.` : ""} Con un avviso gratuito ricevi un'email appena la tua gara va in vendita.`,
+          ],
+          [
+            "Quanto costa partecipare a una gara HYROX?",
+            "Il prezzo dipende dalla gara, dalla categoria (singolo, doubles, staffetta) e dalla fase di vendita, e si trova solo nello shop ufficiale HYROX. Ogni pagina gara qui ha il link diretto.",
+          ],
+          [
+            "Ci sono biglietti per gli spettatori?",
+            "Sì, quasi tutte le gare vendono biglietti spettatori per ogni giorno, solo nello shop ufficiale. Nelle gare più grandi finiscono in fretta, soprattutto nel weekend. Sulla pagina di ogni gara vedi se sono disponibili e puoi ricevere un'email quando tornano.",
+          ],
+          [
+            "È il calendario ufficiale HYROX?",
+            "No. RoxRaceAlerts è un servizio di avvisi indipendente, creato da un atleta HYROX. Date e luoghi vengono dalle pagine ufficiali su hyrox.com; i biglietti si comprano solo nello shop ufficiale.",
+          ],
+        ],
+      pl: () => [
+          [
+            "Jakie zawody HYROX odbędą się w Polsce w 2027?",
+            races.length
+              ? `W oficjalnym kalendarzu są teraz: ${list}. Lista opiera się na hyrox.com i aktualizuje się sama.`
+              : "Na hyrox.com nie ma teraz nadchodzących zawodów HYROX w Polsce. Lista zaktualizuje się sama, gdy pojawi się nowy termin.",
+          ],
+          [
+            "Kiedy pojawiają się nowe terminy HYROX?",
+            `HYROX ogłasza nowe zawody w ciągu roku, nie wszystkie naraz.${waiting.length ? ` Miasta bez nowego terminu: ${waiting.slice(0, 6).map(city).join(", ")}.` : ""} Na stronie każdego miasta możesz dostać darmowy e-mail, gdy następny termin zostanie ogłoszony.`,
+          ],
+          [
+            "Kiedy rusza sprzedaż biletów?",
+            `Każde zawody mają własny start sprzedaży, często z wcześniejszą przedsprzedażą. Bilety w sprzedaży: ${onSale} z ${races.length}.${announced.length ? ` Ogłoszone: ${announced.map((e) => `${city(e)} od ${saleAt(e)}`).join("; ")}.` : ""} Z darmowym powiadomieniem dostaniesz e-mail, gdy Twoje zawody trafią do sprzedaży.`,
+          ],
+          [
+            "Ile kosztują zawody HYROX?",
+            "Cena zależy od zawodów, kategorii (indywidualnie, doubles, sztafeta) i etapu sprzedaży i jest podana tylko w oficjalnym sklepie HYROX. Na stronie każdych zawodów znajdziesz bezpośredni link.",
+          ],
+          [
+            "Czy są bilety dla widzów?",
+            "Tak, na większość zawodów są bilety dla widzów na każdy dzień, tylko w oficjalnym sklepie. Na dużych zawodach szybko się kończą, zwłaszcza w weekend. Na stronie zawodów widzisz, czy są dostępne, i możesz dostać e-mail, gdy wrócą.",
+          ],
+          [
+            "Czy to oficjalny kalendarz HYROX?",
+            "Nie. RoxRaceAlerts to niezależny serwis powiadomień, stworzony przez zawodnika HYROX. Terminy i miejsca pochodzą z oficjalnych stron na hyrox.com; bilety kupisz tylko w oficjalnym sklepie.",
+          ],
+        ],
+    };
+  const faq = FAQ[lang]();
 
   const path = LOCAL_CALENDAR_PATHS[lang];
   const seo = articleSeo(env, path, t.title, t.description(races.length), faq);
