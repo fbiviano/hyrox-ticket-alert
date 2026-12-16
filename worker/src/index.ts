@@ -639,6 +639,19 @@ details.browse[open] .browse-toggle .chev{transform:rotate(90deg)}
 .event-group h3{font-size:0.85rem;text-transform:uppercase;letter-spacing:0.03em;color:#555;margin:16px 0 4px}
 .event-group:first-child h3{margin-top:6px}
 .event-group-rows{max-height:280px;overflow-y:auto;border:1px solid #eee;border-radius:8px}
+.event-month{position:sticky;top:0;z-index:1;background:#fff;border-bottom:1px solid #eee;padding:14px 12px 6px;font-size:0.9rem;font-weight:600;color:#111}
+.event-month:first-child{padding-top:10px}
+.event-month span{font-weight:400;font-size:0.8rem;color:#888;margin-left:8px}
+#eventList .event-group{margin-top:26px}
+#eventList .event-group:first-child{margin-top:16px}
+#eventList .event-group h3{margin:0 0 8px;color:#111;font-size:1.15rem;font-weight:700;text-transform:none;letter-spacing:0}
+#eventList .event-group h3::before{content:"";display:inline-block;width:10px;height:10px;border-radius:50%;background:#bbb;margin-right:8px}
+#eventList .event-group.on h3::before{background:#1e7e34}
+#eventList .event-group.soon h3::before{background:#2851b8}
+#eventList .event-group-rows{max-height:420px}
+#eventList .event-row{padding:10px 12px;gap:12px}
+#eventList .event-row>.event-name{flex:1;min-width:0}
+.event-day{flex:0 0 52px;color:#777;white-space:nowrap}
 .event-row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid #eee;cursor:pointer;font-size:0.9rem}
 .event-row:last-child{border-bottom:0}
 .row-link{font-size:0.75rem;color:#777;margin-left:6px}
@@ -1351,11 +1364,11 @@ const RESOLVE_SCRIPT = `<script>
           return out;
         }
         function rowHtml(ev, entry) {
-          var dateLabel = 'Race: ' + (ev.event_date || 'date TBA');
+          var dateLabel = ev.event_date ? Number(ev.event_date.slice(8, 10)) + ' ' + MONTHS[Number(ev.event_date.slice(5, 7)) - 1].slice(0, 3) : 'TBA';
           var badge = '<span class="event-badge ' + entry.badgeClass + '">' + esc(entry.badge) + '</span>';
           var subtitle = entry.subtitle ? '<div class="event-subtitle">' + esc(entry.subtitle) + '</div>' : '';
           var detailsLink = ev.slug ? ' <a class="row-link" href="/hyrox/' + esc(ev.slug) + '">Details</a>' : '';
-          return '<div class="event-row" data-url="' + esc(ev.url) + '"><div><span>' + esc(dateLabel) + ' &mdash; ' + esc(ev.title) + '</span>' + detailsLink + subtitle + '</div><div class="event-right">' + badge + '<span class="row-chev">&#8250;</span></div></div>';
+          return '<div class="event-row" data-url="' + esc(ev.url) + '"><span class="event-day">' + esc(dateLabel) + '</span><div class="event-name"><span>' + esc(ev.title) + '</span>' + detailsLink + subtitle + '</div><div class="event-right">' + badge + '<span class="row-chev">&#8250;</span></div></div>';
         }
         var URGENT_MS = 48 * 60 * 60 * 1000;
         function isUrgent(ev) {
@@ -1380,6 +1393,24 @@ const RESOLVE_SCRIPT = `<script>
           return '<div class="event-group"><h3>' + esc(title) + ' (' + items.length + ')</h3>' +
             '<div class="event-group-rows">' + items.map(function(x) { return rowFn(x.ev, x.entry); }).join('') + '</div></div>';
         }
+        var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+        // Main list only: same rows, split under a heading per race month.
+        function monthGroupHtml(title, items, cls) {
+          if (!items.length) return '';
+          var months = {};
+          items.forEach(function(x) {
+            var key = (x.ev.event_date || '').slice(0, 7) || 'tba';
+            (months[key] = months[key] || []).push(x);
+          });
+          // 'tba' sorts after the digits, so undated races end up last.
+          var body = Object.keys(months).sort().map(function(key) {
+            var rows = months[key];
+            var label = key === 'tba' ? 'Date TBA' : MONTHS[Number(key.slice(5)) - 1] + ' ' + key.slice(0, 4);
+            return '<div class="event-month">' + esc(label) + '<span>' + rows.length + (rows.length === 1 ? ' race' : ' races') + '</span></div>' +
+              rows.map(function(x) { return rowHtml(x.ev, x.entry); }).join('');
+          }).join('');
+          return '<div class="event-group ' + cls + '"><h3>' + esc(title) + ' (' + items.length + ')</h3><div class="event-group-rows">' + body + '</div></div>';
+        }
         function byGoLive(a, b) {
           var ta = a.ev.presale_live_at ? new Date(a.ev.presale_live_at).getTime() : Infinity;
           var tb = b.ev.presale_live_at ? new Date(b.ev.presale_live_at).getTime() : Infinity;
@@ -1392,7 +1423,7 @@ const RESOLVE_SCRIPT = `<script>
         bySection.live.sort(byGoLive);
         bySection.soon.sort(byGoLive);
         if (eventListMain) {
-          eventListMain.innerHTML = groupHtml('On sale now', bySection.on, rowHtml) + groupHtml('Not on sale yet', bySection.waiting, rowHtml);
+          eventListMain.innerHTML = monthGroupHtml('On sale now', bySection.on, 'on') + monthGroupHtml('Not on sale yet', bySection.waiting, 'off');
         }
         if (eventListSide) {
           var sideHtml = groupHtml('Live now', bySection.live, sideRowHtml) + groupHtml('Going live soon', bySection.soon, sideRowHtml);
@@ -8974,17 +9005,33 @@ const HOME_DESCRIPTION =
  * and without script. The script replaces it once the live feed has loaded. */
 function eventListHtml(events: DirectoryEvent[]): string {
   const row = (ev: DirectoryEvent, badge: string, cls: string, subtitle = "") =>
-    `<div class="event-row" data-url="${escapeHtml(ev.url)}"><div><span>Race: ${escapeHtml(ev.event_date || "date TBA")} &mdash; ${escapeHtml(ev.title)}</span>${
+    `<div class="event-row" data-url="${escapeHtml(ev.url)}"><span class="event-day">${
+      ev.event_date ? `${Number(ev.event_date.slice(8, 10))} ${new Date(`${ev.event_date.slice(0, 7)}-01T00:00:00Z`).toLocaleDateString("en-US", { month: "short", timeZone: "UTC" })}` : "TBA"
+    }</span><div class="event-name"><span>${escapeHtml(ev.title)}</span>${
       ev.slug ? ` <a class="row-link" href="/hyrox/${ev.slug}">Details</a>` : ""
     }${subtitle ? `<div class="event-subtitle">${escapeHtml(subtitle)}</div>` : ""}</div><div class="event-right"><span class="event-badge ${cls}">${badge}</span><span class="row-chev">&#8250;</span></div></div>`;
   const group = (title: string, rows: string[]) =>
-    rows.length ? `<div class="event-group"><h3>${title} (${rows.length})</h3><div class="event-group-rows">${rows.join("")}</div></div>` : "";
-  const on = events.filter((e) => e.on_sale).map((e) => row(e, "On sale", "on"));
+    rows.length ? `<div class="event-group soon"><h3>${title} (${rows.length})</h3><div class="event-group-rows">${rows.join("")}</div></div>` : "";
+  // Same month headings as monthGroupHtml in the page script.
+  const byMonth = (title: string, evs: DirectoryEvent[], badge: string, cls: string) => {
+    if (!evs.length) return "";
+    const months: Record<string, DirectoryEvent[]> = {};
+    for (const e of evs) (months[(e.event_date || "").slice(0, 7) || "tba"] ||= []).push(e);
+    const body = Object.keys(months).sort().map((key) => {
+      const label = key === "tba" ? "Date TBA" : new Date(`${key}-01T00:00:00Z`).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+      const n = months[key].length;
+      return `<div class="event-month">${label}<span>${n} ${n === 1 ? "race" : "races"}</span></div>${months[key].map((e) => row(e, badge, cls)).join("")}`;
+    }).join("");
+    return `<div class="event-group ${cls}"><h3>${title} (${evs.length})</h3><div class="event-group-rows">${body}</div></div>`;
+  };
   const soon = events
     .filter((e) => !e.on_sale && e.presale_live_at)
     .map((e) => row(e, "Public sale (soon live)", "soon", `on ${formatInTimezone(e.presale_live_at!, e.presale_timezone)}`));
-  const waiting = events.filter((e) => !e.on_sale && !e.presale_live_at).map((e) => row(e, "Not on sale", "off"));
-  return group("On sale now", on) + group("Sale date announced", soon) + group("Not on sale yet", waiting);
+  return (
+    byMonth("On sale now", events.filter((e) => e.on_sale), "On sale", "on") +
+    group("Sale date announced", soon) +
+    byMonth("Not on sale yet", events.filter((e) => !e.on_sale && !e.presale_live_at), "Not on sale", "off")
+  );
 }
 
 // Returns were only logged (ticket_returns) from this date; earlier ones are counted from the
