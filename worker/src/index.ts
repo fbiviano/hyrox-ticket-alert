@@ -10411,6 +10411,215 @@ function spectatorGuideAlternates(env: Env): [string, string][] {
   return [["en", en], ["it", `${env.SITE_URL}${LOCAL_SPECTATOR_PATHS.it}`], ["fr", `${env.SITE_URL}${LOCAL_SPECTATOR_PATHS.fr}`], ["x-default", en]];
 }
 
+// ---------------------------------------------------------------------------
+// Local-language race calendars (2026-12-16, his ask "don't forget other languages").
+// Keyword data (OpenSEO, own country): DE "hyrox termine" 880 + "termine 2027" 390;
+// NL "wedstrijden" 880, "agenda" 480, "programma" 320, "kalender" 260. Same live data as /hyrox-2027,
+// only the races of the region, in the local language. Each race links to its (English) race page,
+// where the alert is set.
+// ---------------------------------------------------------------------------
+type CalendarLang = "de" | "nl";
+const LOCAL_CALENDAR_PATHS: Record<CalendarLang, string> = { de: "/de/hyrox-termine-2027", nl: "/nl/hyrox-kalender-2027" };
+const LOCAL_CALENDAR_COUNTRIES: Record<CalendarLang, string[]> = { de: ["germany", "austria", "switzerland"], nl: ["netherlands", "belgium"] };
+const LOCAL_CALENDAR_CITY: Record<CalendarLang, Record<string, string>> = {
+  de: { Cologne: "Köln", Munich: "München", Vienna: "Wien", Zurich: "Zürich", Dusseldorf: "Düsseldorf", Nuremberg: "Nürnberg", Hanover: "Hannover", Geneva: "Genf" },
+  nl: { Ghent: "Gent", Brussels: "Brussel", Antwerp: "Antwerpen", "The Hague": "Den Haag" },
+};
+const LOCAL_CALENDAR_COUNTRY_NAME: Record<CalendarLang, Record<string, string>> = {
+  de: { germany: "Deutschland", austria: "Österreich", switzerland: "Schweiz" },
+  nl: { netherlands: "Nederland", belgium: "België" },
+};
+
+async function handleLocalCalendar(req: Request, env: Env, lang: CalendarLang): Promise<Response> {
+  const subscriber = await getSessionSubscriber(req, env);
+  const counts = subscriber ? await getWatchCounts(subscriber.id, env) : { tickets: 0, races: 0 };
+  const all = await listDirectoryEvents(env);
+  const past = await listPastRaces(env, all);
+  const locale = lang === "de" ? "de-DE" : "nl-NL";
+  const regions = LOCAL_CALENDAR_COUNTRIES[lang];
+  const countryKey = (ev: DirectoryEvent) => countryOfCity(citySlug(ev.title)) || "";
+  const inRegion = (ev: DirectoryEvent) => regions.includes(countryKey(ev)) && !/youngstars|world championships/i.test(ev.title);
+  const races = all.filter((e) => inRegion(e) && !!e.event_date);
+  const waiting = past.filter((e) => inRegion(e) && !!e.event_date);
+  const fmt = (iso: string, opts: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(locale, { timeZone: "UTC", ...opts }).format(new Date(`${iso}T00:00:00Z`));
+  const dates = (ev: DirectoryEvent) => {
+    const end = ev.event_end_date && ev.event_end_date > ev.event_date! ? ev.event_end_date : null;
+    if (!end) return fmt(ev.event_date!, { day: "numeric", month: "long", year: "numeric" });
+    const sameMonth = end.slice(0, 7) === ev.event_date!.slice(0, 7);
+    const from = lang === "de" ? fmt(ev.event_date!, sameMonth ? { day: "numeric" } : { day: "numeric", month: "long" }) + (sameMonth ? "." : "") : fmt(ev.event_date!, sameMonth ? { day: "numeric" } : { day: "numeric", month: "long" });
+    return `${from}${lang === "de" ? "–" : " t/m "}${fmt(end, { day: "numeric", month: "long", year: "numeric" })}`;
+  };
+  const city = (ev: DirectoryEvent) => {
+    const c = shortRaceName(ev.title).city;
+    return LOCAL_CALENDAR_CITY[lang][c] || c;
+  };
+  const country = (ev: DirectoryEvent) => LOCAL_CALENDAR_COUNTRY_NAME[lang][countryKey(ev)] || "";
+  const saleAt = (ev: DirectoryEvent) => {
+    if (!ev.presale_live_at || new Date(ev.presale_live_at).getTime() < Date.now()) return "";
+    try {
+      const s = new Intl.DateTimeFormat(locale, { timeZone: ev.presale_timezone || "Europe/Berlin", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }).format(new Date(ev.presale_live_at!));
+      return lang === "de" ? `${s} Uhr` : s;
+    } catch {
+      return "";
+    }
+  };
+  const t =
+    lang === "de"
+      ? {
+          title: "HYROX Termine 2027: alle Rennen in Deutschland, Österreich und der Schweiz",
+          h1: "HYROX Termine 2027 in Deutschland, Österreich und der Schweiz",
+          sub: (n: number, s: number) => `${n} Rennen mit Termin, ${s} davon mit Tickets im Verkauf. Dazu: wann der Ticketverkauf startet und welche Städte noch keinen neuen Termin haben.`,
+          description: (n: number) => `Alle HYROX Termine 2027 in Deutschland, Österreich und der Schweiz: ${n} Rennen mit Datum, Ort und Ticket-Status. Kostenlose E-Mail, sobald der Ticketverkauf startet.`,
+          month: "HYROX",
+          on: "Tickets im Verkauf",
+          pre: "Pre-Sale läuft",
+          soon: (d: string) => `Verkaufsstart ${d}`,
+          off: "Noch nicht im Verkauf",
+          ctaText: "<b>Verpasse keinen Verkaufsstart.</b> Kostenlose E-Mail, sobald dein Rennen in den Verkauf geht oder ausverkaufte Tickets zurückkommen.",
+          ctaButton: "Kostenlos benachrichtigen",
+          waitingTitle: "Noch kein neuer Termin",
+          waitingHint: "Diese Städte hatten schon ein HYROX Rennen, aber noch keinen neuen Termin. Öffne die Stadt und lass dich kostenlos benachrichtigen, sobald er feststeht.",
+          last: "Zuletzt",
+          notAnnounced: "Kein Termin",
+          faqTitle: "HYROX Termine: Fragen",
+          englishNote: "Die Seiten der einzelnen Rennen sind auf Englisch.",
+          links: `Alle Rennen weltweit: <a href="/hyrox-2027" hreflang="en">HYROX 2027</a> &middot; <a href="/hyrox/germany">Deutschland</a> &middot; <a href="/hyrox/switzerland">Schweiz</a> &middot; <a href="/hyrox/austria">Österreich</a>`,
+        }
+      : {
+          title: "HYROX kalender 2027: alle wedstrijden in Nederland en België",
+          h1: "HYROX kalender 2027: wedstrijden in Nederland en België",
+          sub: (n: number, s: number) => `${n} wedstrijden met een datum, waarvan ${s} met tickets in de verkoop. Plus: wanneer de ticketverkoop start en welke steden nog geen nieuwe datum hebben.`,
+          description: (n: number) => `De HYROX kalender 2027 voor Nederland en België: ${n} wedstrijden met datum, locatie en ticketstatus. Gratis e-mail zodra de ticketverkoop start.`,
+          month: "HYROX",
+          on: "Tickets in de verkoop",
+          pre: "Presale loopt",
+          soon: (d: string) => `Verkoop start ${d}`,
+          off: "Nog niet in de verkoop",
+          ctaText: "<b>Mis geen ticketverkoop.</b> Gratis e-mail zodra jouw wedstrijd in de verkoop gaat of uitverkochte tickets terugkomen.",
+          ctaButton: "Gratis melding",
+          waitingTitle: "Nog geen nieuwe datum",
+          waitingHint: "Deze steden hadden al een HYROX wedstrijd, maar nog geen nieuwe datum. Open de stad en krijg een gratis melding zodra de datum bekend is.",
+          last: "Laatst",
+          notAnnounced: "Geen datum",
+          faqTitle: "HYROX kalender: vragen",
+          englishNote: "De pagina's per wedstrijd zijn in het Engels.",
+          links: `Alle wedstrijden wereldwijd: <a href="/hyrox-2027" hreflang="en">HYROX 2027</a> &middot; <a href="/hyrox/netherlands">Nederland</a> &middot; <a href="/hyrox/belgium">België</a>`,
+        };
+  const status = (ev: DirectoryEvent) =>
+    ev.on_sale ? { badge: t.on, cls: "on" } : ev.presale_is_live ? { badge: t.pre, cls: "on" } : ev.presale_live_at && saleAt(ev) ? { badge: t.soon(saleAt(ev)), cls: "soon" } : { badge: t.off, cls: "off" };
+  const where = (ev: DirectoryEvent) => `<a href="/hyrox/${ev.slug}"><b>HYROX ${escapeHtml(city(ev))}</b></a>${country(ev) ? `, ${escapeHtml(country(ev))}` : ""}`;
+  const cta = `<div class="card" style="padding:14px 20px;display:flex;align-items:center;justify-content:space-between;gap:10px 18px;flex-wrap:wrap"><span style="flex:1 1 260px">${t.ctaText}</span><a href="/"><button type="button" style="margin:0;padding:8px 16px;font-size:0.9rem;width:auto">${t.ctaButton}</button></a></div>`;
+
+  const months = new Map<string, DirectoryEvent[]>();
+  for (const ev of races) {
+    const k = ev.event_date!.slice(0, 7);
+    if (!months.has(k)) months.set(k, []);
+    months.get(k)!.push(ev);
+  }
+  const racesHtml = [...months]
+    .map(
+      ([k, list]) => `<div class="card"><h2>${t.month} ${escapeHtml(fmt(`${k}-01`, { month: "long", year: "numeric" }))}</h2>
+      <ul class="status-list">${list
+        .map((e) => `<li><span>${where(e)}<br><span class="hint">${escapeHtml(`${dates(e)}${e.venue_name ? ` · ${e.venue_name}` : ""}`)}</span></span><span class="event-badge ${status(e).cls}" style="align-self:center">${escapeHtml(status(e).badge)}</span></li>`)
+        .join("")}</ul></div>`
+    )
+    .map((html, i) => (i === 1 ? html + cta : html))
+    .join("");
+  const waitingHtml = waiting.length
+    ? `<div class="card"><h2>${t.waitingTitle}</h2><p class="hint">${t.waitingHint}</p>
+      <ul class="status-list">${waiting
+        .map((e) => `<li><span>${where(e)}<br><span class="hint">${t.last}: ${escapeHtml(dates(e))}</span></span><span class="event-badge off" style="align-self:center">${t.notAnnounced}</span></li>`)
+        .join("")}</ul></div>`
+    : "";
+
+  const onSale = races.filter((e) => e.on_sale).length;
+  const announced = races.filter((e) => !e.on_sale && !e.presale_is_live && e.presale_live_at && saleAt(e));
+  const list = races.map((e) => `${city(e)} (${dates(e)})`).join(", ");
+  const faq: [string, string][] =
+    lang === "de"
+      ? [
+          [
+            "Welche HYROX Termine gibt es 2027 in Deutschland, Österreich und der Schweiz?",
+            races.length
+              ? `Auf dem offiziellen Kalender stehen gerade ${races.length} Rennen: ${list}. Die Liste folgt hyrox.com und aktualisiert sich von selbst.`
+              : "Gerade steht kein kommendes Rennen in Deutschland, Österreich oder der Schweiz auf hyrox.com. Die Liste aktualisiert sich von selbst, sobald neue Termine erscheinen.",
+          ],
+          [
+            "Wann kommen neue HYROX Termine?",
+            `HYROX gibt neue Rennen über das Jahr verteilt bekannt, nicht alle auf einmal.${waiting.length ? ` ${waiting.length} Städte aus der Region haben noch keinen neuen Termin, zum Beispiel ${waiting.slice(0, 6).map(city).join(", ")}.` : ""} Auf der Seite jeder Stadt kannst du dich kostenlos benachrichtigen lassen, sobald ihr nächster Termin feststeht.`,
+          ],
+          [
+            "Wann startet der Ticketverkauf?",
+            `Jedes Rennen hat seinen eigenen Verkaufsstart, oft mit einem Pre-Sale vorher. ${onSale} der ${races.length} Rennen haben Tickets im Verkauf.${announced.length ? ` Angekündigt: ${announced.map((e) => `${city(e)} am ${saleAt(e)}`).join("; ")}.` : ""} Mit einer kostenlosen Benachrichtigung bekommst du eine E-Mail, sobald dein Rennen in den Verkauf geht.`,
+          ],
+          [
+            "Was kostet ein HYROX Ticket?",
+            "Der Preis hängt vom Rennen, der Kategorie (Einzel, Doubles, Staffel) und der Verkaufsphase ab und steht nur im offiziellen HYROX Shop. Auf der Seite jedes Rennens hier findest du den direkten Link dorthin.",
+          ],
+          [
+            "Gibt es Zuschauer Tickets?",
+            "Ja, bei den meisten Rennen gibt es Zuschauer Tickets pro Tag, nur im offiziellen Shop. Bei großen Rennen sind sie oft ausverkauft, besonders am Wochenende. Auf der Seite des Rennens siehst du, ob sie verfügbar sind, und kannst dich benachrichtigen lassen, wenn sie zurückkommen.",
+          ],
+          [
+            "Ist das der offizielle HYROX Kalender?",
+            "Nein. RoxRaceAlerts ist ein unabhängiger Benachrichtigungsdienst, gebaut von einem HYROX Athleten. Termine und Orte kommen von den offiziellen Seiten auf hyrox.com; Tickets gibt es nur im offiziellen Shop.",
+          ],
+        ]
+      : [
+          [
+            "Welke HYROX wedstrijden zijn er in 2027 in Nederland en België?",
+            races.length
+              ? `Op de officiële kalender staan nu ${races.length} wedstrijden: ${list}. De lijst volgt hyrox.com en wordt vanzelf bijgewerkt.`
+              : "Er staat nu geen komende HYROX wedstrijd in Nederland of België op hyrox.com. De lijst wordt vanzelf bijgewerkt zodra er nieuwe data zijn.",
+          ],
+          [
+            "Wanneer komen er nieuwe HYROX data?",
+            `HYROX maakt nieuwe wedstrijden verspreid over het jaar bekend, niet allemaal tegelijk.${waiting.length ? ` ${waiting.length} steden in de regio hebben nog geen nieuwe datum, bijvoorbeeld ${waiting.slice(0, 6).map(city).join(", ")}.` : ""} Op de pagina van elke stad krijg je een gratis melding zodra de volgende datum bekend is.`,
+          ],
+          [
+            "Wanneer start de ticketverkoop?",
+            `Elke wedstrijd heeft een eigen verkoopstart, vaak met eerst een presale. ${onSale} van de ${races.length} wedstrijden hebben tickets in de verkoop.${announced.length ? ` Aangekondigd: ${announced.map((e) => `${city(e)} op ${saleAt(e)}`).join("; ")}.` : ""} Met een gratis melding krijg je een e-mail zodra jouw wedstrijd in de verkoop gaat.`,
+          ],
+          [
+            "Wat kost een HYROX ticket?",
+            "De prijs hangt af van de wedstrijd, de categorie (individueel, doubles, relay) en de verkoopfase, en staat alleen in de officiële HYROX shop. Op de pagina van elke wedstrijd hier vind je de directe link.",
+          ],
+          [
+            "Wat is het programma (tijdschema) van een HYROX wedstrijd?",
+            "Het tijdschema per startgroep publiceert HYROX op hyrox.com, meestal kort voor de wedstrijd. Datum, locatie en ticketstatus van elke wedstrijd staan hier op de pagina van die wedstrijd.",
+          ],
+          [
+            "Is dit de officiële HYROX kalender?",
+            "Nee. RoxRaceAlerts is een onafhankelijke meldingsdienst, gebouwd door een HYROX atleet. Data en locaties komen van de officiële pagina's op hyrox.com; tickets koop je alleen in de officiële shop.",
+          ],
+        ];
+
+  const path = LOCAL_CALENDAR_PATHS[lang];
+  const seo = articleSeo(env, path, t.title, t.description(races.length), faq);
+  (seo.jsonLd?.[0] as any).inLanguage = lang;
+  seo.jsonLd!.push({
+    "@context": "https://schema.org",
+    "@type": "ItemList",
+    name: t.title,
+    itemListElement: races.map((e, i) => ({ "@type": "ListItem", position: i + 1, name: `HYROX ${city(e)} (${dates(e)})`, url: `${env.SITE_URL}/hyrox/${e.slug}` })),
+  });
+  const body = `${navBar("/", subscriber, counts.tickets + counts.races, !subscriber, env)}
+    <div class="hero" lang="${lang}">
+      <h1>${t.h1}</h1>
+      <p class="hero-sub">${escapeHtml(t.sub(races.length, onSale))}</p>
+      <p class="hint">${t.englishNote}</p>
+    </div>
+    <div lang="${lang}">
+    ${racesHtml}
+    ${months.size < 2 ? cta : ""}
+    ${waitingHtml}
+    <div class="card faq"><h2>${t.faqTitle}</h2>${faq.map(([q, a]) => faqItem(q, a)).join("")}</div>
+    ${cta}
+    <p class="hint" style="text-align:center">${t.links}</p>
+    </div>`;
+  return page(`${t.title} | RoxRaceAlerts`, body, {}, false, { ...seo, lang });
+}
+
 async function handleLocalSpectatorGuide(req: Request, env: Env, lang: LocalLang): Promise<Response> {
   const subscriber = await getSessionSubscriber(req, env);
   const counts = subscriber ? await getWatchCounts(subscriber.id, env) : { tickets: 0, races: 0 };
@@ -10701,6 +10910,7 @@ async function handleSitemap(env: Env): Promise<Response> {
     ...[...racesByCountry(races, past).keys()].map((c) => ({ loc: `${env.SITE_URL}/hyrox/${c}`, changefreq: "daily", priority: "0.7" })),
     ...GUIDE_SLUGS.map((s) => ({ loc: `${env.SITE_URL}/guides/${s}`, changefreq: "weekly", priority: "0.7" })),
     ...Object.values(LOCAL_SPECTATOR_PATHS).map((p) => ({ loc: `${env.SITE_URL}${p}`, changefreq: "weekly", priority: "0.7" })),
+    ...Object.values(LOCAL_CALENDAR_PATHS).map((p) => ({ loc: `${env.SITE_URL}${p}`, changefreq: "daily", priority: "0.7" })),
     { loc: `${env.SITE_URL}/hyrox-schedule`, changefreq: "daily", priority: "0.8" },
     { loc: `${env.SITE_URL}/start-time`, changefreq: "daily", priority: "0.8" },
     { loc: `${env.SITE_URL}/hyrox-${focusYear()}`, changefreq: "daily", priority: "0.8" },
@@ -12803,6 +13013,8 @@ const worker = {
       if (guide && req.method === "GET") return await handleGuidePage(req, env, guide[1]);
       const localLang = (Object.keys(LOCAL_SPECTATOR_PATHS) as LocalLang[]).find((l) => url.pathname.replace(/\/$/, "") === LOCAL_SPECTATOR_PATHS[l]);
       if (localLang && req.method === "GET") return await handleLocalSpectatorGuide(req, env, localLang);
+      const calLang = (Object.keys(LOCAL_CALENDAR_PATHS) as CalendarLang[]).find((l) => url.pathname.replace(/\/$/, "") === LOCAL_CALENDAR_PATHS[l]);
+      if (calLang && req.method === "GET") return await handleLocalCalendar(req, env, calLang);
       if (url.pathname === "/tickets-back" && req.method === "GET") return await handleTicketsBackPage(req, env);
       if ((url.pathname === "/guides" || url.pathname === "/guides/") && req.method === "GET") return Response.redirect(`${env.SITE_URL}/guides/${GUIDE_SLUGS[0]}`, 301);
       const outMatch = url.pathname.match(/^\/out\/(\d{1,9})$/);
